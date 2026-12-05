@@ -1,0 +1,276 @@
+# STATUS — memory-qdrant-forge
+
+## 2026-12-05 — OpenClaw 2026.12.3 SDK compatibility
+
+- Updated peer dependency, pluginApi, minGatewayVersion, and build metadata to 2026.12.3.
+- SDK contract check passes against installed OpenClaw 2026.12.3.
+- All 195 tests pass. TypeScript build, typecheck, manifest schema parity verified.
+- Plugin version bumped to 2026.12.3 (matching OpenClaw version).
+- New artifact: `jonnylopez-openclaw-memory-qdrant-forge-2026.12.3.tgz` (SHA-256: `1e85f3cf03f1b548b55fe91416fb420fe1cd3c0c`).
+- No runtime source changes required. The earlier `UNKNOWN: unknown error, write` load failure remains unrooted.
+
+## 2026-12-05 — OpenClaw 2026.12.3 SDK compatibility
+
+- Updated peer dependency, pluginApi, minGatewayVersion, and build metadata to 2026.12.3.
+- SDK contract check passes against installed OpenClaw 2026.12.3.
+- All 195 tests pass. TypeScript build, typecheck, manifest schema parity verified.
+- New artifact: `jonnylopez-openclaw-memory-qdrant-forge-0.1.0.tgz` (SHA-256: `a120725b1f14a9dd4741c6e24bef1a0b38600f33`).
+- No runtime source changes required. The earlier `UNKNOWN: unknown error, write` load failure remains unrooted.
+
+## 2026-12-04 — OpenClaw 2026.12.2 SDK compatibility
+
+- Updated peer dependency, pluginApi, minGatewayVersion, and build metadata to 2026.12.2.
+- SDK contract check passes against installed OpenClaw 2026.12.2.
+- All 195 tests pass. TypeScript build, typecheck, manifest schema parity verified.
+- New artifact: `jonnylopez-openclaw-memory-qdrant-forge-0.1.0.tgz` (SHA-256: `4b95d7142f60901e1be924550d1b5e0da377ff1f`).
+- No runtime source changes required. The earlier `UNKNOWN: unknown error, write` load failure remains unrooted.
+
+## 2026-11-29 — OpenClaw 2026.11.12 SDK compatibility
+
+- Pinned the OpenClaw peer, API compatibility, minimum Gateway and build metadata
+  to 2026.11.12. The installed SDK contract passed without runtime source changes.
+- Manifest parity, typecheck, build, package creation and all 195 tests passed
+  from a local staging copy. An isolated CLI inspection loaded the packed plugin
+  as the selected memory slot, registered all nine tools and returned no diagnostics.
+- Loader inspection used unreachable loopback endpoints. It does not verify real
+  gateway turns, Qdrant/Ollama access, the earlier NAS-path loader failure, or
+  production readiness. No live configuration, Gateway restart or data changes.
+
+## 2026-11-18 registered tool regression (UTC)
+
+- `npm run test:qdrant -- /absolute/path/to/qdrant` now invokes the registered
+  context-v2 store, recall, get and single-record forget tools against a
+  disposable Qdrant 1.19.1 server and a loopback Ollama-compatible fixture.
+  It verifies session-derived provenance, foreign-namespace denial, and that
+  revoking audience authority during embedding prevents the store from writing.
+- The fixture supplies the tool context directly. A real OpenClaw agent turn
+  still needs to verify that the gateway supplies the expected authority and
+  exposes the tools. No production services or collections were changed.
+
+## 2026-11-11 local compatibility work (not production-ready)
+
+- Fixed the operator read gap: provider reads allow host-supplied
+  `operator.read` or `operator.admin` only for the requested agent's explicit,
+  agent-matching namespace mapping, with live authority checks. An isolated
+  OpenClaw 2026.11.2 gateway, disposable Qdrant 1.19.1, and deterministic
+  local mock embeddings returned the seeded fixture through `memory.search`
+  v2 and `memory.get`, and reported `memory.status: ready`. Host role/agent
+  authorization remains the gateway's responsibility. Agent-turn tools and
+  production embeddings/data are not tested.
+- Disposable integration: official Qdrant 1.19.1 binary verified against the
+  release SHA-256; local-only isolated collection. `npm run test:qdrant` passed
+  owner-session provider search/get and revoked/foreign-audience denial, plus
+  the existing direct-operation regression. The latter exercises implementation
+  functions, not necessarily the restricted tools exposed by the host.
+- The initial isolated Gateway test returned `UNAVAILABLE: Memory access denied`
+  for operator search/get; the follow-up above fixed and retested this. All
+  fixture services were stopped; no production gateway or Qdrant state changed.
+- Tool registrations use OpenClaw's version 2 context descriptor. Recall and
+  get route through the owner-private provider. Store uses the same explicit
+  mapping and both host currency guards, checked at each embedding and Qdrant
+  dispatch; provenance is derived from the trusted session. An in-flight write
+  cannot be retracted if authority is revoked after dispatch; callers may see an
+  uncertain result despite a committed write, so reconciliation remains necessary.
+  Single-record forget now uses the same guarded dispatch; multi-record forget
+  remains disabled. When a write was dispatched and its outcome cannot be
+  confirmed, store and forget return `outcome_unknown` rather than implying
+  a clean failure. Operators must reconcile before retrying.
+  Other legacy tools return unavailable and automation hooks are disabled.
+  This is temporary, not feature parity. Re-enable each path only after
+  effect-level authorization and tests.
+- Isolated OpenClaw 2026.11.2 inspection loads all nine tool registrations
+  without diagnostics, using staged compatibility metadata and an unreachable
+  loopback backend. This does not verify execution from a real host turn.
+- Registered a read-only provider adapter with explicit per-agent
+  `providerOwnerNamespaces` configuration (empty by default), owner-private
+  session authorization, caller-lifetime checks, score/bounds enforcement and
+  non-sensitive health. Its Forge-owned Qdrant backend screens records and
+  guards between I/O steps; external sources are excluded. Its type is checked
+  against the installed host SDK. The restricted read tools use this provider.
+  Authorized operator callers can search; host callers can only check health. Conversation,
+  sandboxed, session-source, automatic-recall and pagination support are not
+  implemented. Complete and verify these limitations before cutover.
+- Began a fail-closed owner-private namespace authorization primitive and
+  regression tests. It requires an explicit per-agent namespace mapping, a
+  matching host audience, a non-sandboxed invocation and a live currency
+  guard; conversation and unscoped access are denied. The legacy mutations and
+  hooks are disabled rather than relying on this check at entry. Their effect
+  guards, host integration, and migration semantics remain unimplemented.
+- Updated Qdrant client, Vitest/Vite, and Zod; use Zod 4's input JSON Schema
+  generator and `prefault` for nested config defaults. An undici override
+  addresses current transitive advisories. Production npm audit reports zero
+  known vulnerabilities at this point in time.
+- OpenClaw 2026.11.2 SDK narrow type contract passes when
+  `FORGE_OPENCLAW_PACKAGE_ROOT` identifies the installed package. This is not
+  proof of runtime or hook compatibility.
+- Isolated `plugins inspect --runtime` imported a staged copy and registered
+  nine tools. Its package compatibility metadata was temporarily changed to
+  2026.11.2 in the fixture only; Qdrant and Ollama were pointed to an
+  unreachable loopback port. This did not test data access or a gateway.
+- `plugins inspect` reports `capabilityMode: none`, but inspection source
+  confirms this summary does not enumerate memory registrations; it is not
+  evidence that the memory capability is absent. Unit tests verify the
+  registrar invocation; a real host memory API call is still unverified.
+  Forge is intended eventually to replace memory-core as the exclusive
+  memory-slot owner after integration and a safe migration.
+- The earlier `UNKNOWN: unknown error, write` remains unexplained. Original NAS
+  path discovery failed in the isolated inspection; the staged local copy was
+  discovered. The reason for that difference is not established.
+- At that point package compatibility metadata was pinned to 2026.11.10. No live
+  gateway configuration, restart, or Qdrant write occurred in this pass.
+- Before production: test against disposable current Qdrant and embeddings,
+  verify host loader and hooks, implement the memory slot contract, establish a
+  safe startup/bootstrap policy and deployment/rollback plan, and verify the
+  actual installed package on the target host.
+
+_Last verified: 2026-09-30; local repository, SDK, manifest, and read-only Qdrant review._
+
+## Implemented
+
+- Foundation: configuration, Qdrant/Ollama clients, collection bootstrap, status.
+- Explicit tools: store, recall, list, update, forget, export.
+- Retrieval: dense candidates, BM25 reranking, MMR diversification.
+- Automation: opt-in auto-recall and auto-capture, bound to one explicit runtime route.
+- Phase 3 controlled import is implemented and the approved legacy records are
+  present in Forge. The markdown/wiki bridge remains unimplemented.
+
+## Sequential correctness fixes
+
+1. `adfe071` — deletion predicate applied before ranking/count/pagination;
+   `deletedAt` survives payload conversion; forget waits for the scoped ID update.
+2. `ff7069d` — exact namespace/contentHash lookup against persisted data;
+   lookup failures stop the write; forgotten memories can be explicitly re-stored.
+3. `32f8fbe` — persist replacement before retiring old record; partial retirement
+   failure returns `supersede_incomplete` with both IDs; update cannot resurrect tombstones.
+4. `cdfd704` — strict shared namespace parsing; namespace-filtered external reads;
+   safety checks before truncation; expired/deleted/unsafe hits excluded; escaped,
+   bounded untrusted-reference context; automation checks trusted route/identity;
+   text updates cannot bypass injection screening; SDK content-block tool results.
+5. Integration follow-through — installed-SDK contract checker, generated manifest
+   config schema, package entry declaration, exact OpenClaw 2026.11.10 compatibility
+   metadata, and unique `forge_memory_*` names.
+6. Alias follow-through — all normal Qdrant operations target the live collection
+   alias; bootstrap alone owns the concrete `_v1` collection. An approved alias
+   swap now redirects subsequent Forge operations without code changes.
+
+## Verification
+
+- 185 tests across 20 files; TypeScript build/typecheck.
+- Compile-time plugin contract against installed OpenClaw **2026.11.10**.
+- Manifest-schema parity and tool-registration/manifest name parity.
+- Real disposable **Qdrant 1.15.5** regression: fresh-adapter dedupe, namespace
+  isolation, forget/recall/list/export, audit tombstones, re-store, supersede.
+  The installed JS client (1.19.0) emits its version-gap warning against this
+  older test server; the exercised operations passed.
+- NAS/source collections untouched; no gateway install, configuration change,
+  or restart. Live gateway hook behavior and Ollama end-to-end operation were
+  **not** tested in this pass.
+
+## 2026-09-30 review
+
+- OpenClaw 2026.11.10 SDK contract, manifest parity, typecheck, build, and package
+  dry-run pass. The 185 tests pass. The package metadata now pins this tested host.
+- Fixed the absent-config path: `loadConfig(undefined/null)` now uses
+  `DEFAULT_CONFIG`, matching its documented behavior and manifest validation.
+- Read-only live Qdrant check: server 1.19.1; the three configured source
+  collections and Forge's 4,027-point collection are green, 4096-dim Cosine.
+  The initial check found no aliases, including Forge's expected
+  `openclaw_memory_forge_active`; see the restoration below.
+- Jonny confirmed Qdrant moved from `.223` to `.238`. The host-managed
+  `QDRANT_URL` already points to `.238`; the former `.223:30413` endpoint is
+  unreachable. Forge's fallback URL and architecture docs were updated to `.238`.
+- Forge is absent from active OpenClaw config. No live Qdrant writes, Gateway
+  config changes, plugin install, or restart were made. The earlier compiled
+  load error (`UNKNOWN: unknown error, write`) remains unrooted.
+- At that time the manifest declared `kind: "memory"` but Forge did not call
+  `registerMemoryCapability`. It now registers a provider, but do not select
+  Forge for `plugins.slots.memory` until its SDK contract is verified end to end. The CLI plugin
+  validator's tool/feature-authoring metadata check does not validate this
+  legacy custom entry shape; installed-SDK contract and tests pass.
+
+## 2026-09-30 alias restoration
+
+- With Jonny's approval, created only
+  `openclaw_memory_forge_active` → `openclaw_memory_forge_v1` on the moved `.238`
+  server. Qdrant read-back confirmed the mapping; resolving through the alias
+  returned the green 4096-dim collection with 4,027 points.
+- No records or other aliases were changed. Forge remains disabled pending the
+  earlier load-error diagnosis.
+
+## Compatibility changes
+
+- Public tools are now `forge_memory_*`, not `memory_*`, to avoid coexistence collisions.
+- `kind: "memory"`; Forge is eligible to own OpenClaw's exclusive memory slot.
+- Automation requires `automation.namespace` plus `automation.binding` with the
+  exact session key, sender ID, channel ID, and account ID. Unbound events skip.
+- External source records must carry the same canonical namespace as the query.
+  Legacy unscoped records are no longer automatically surfaced; Phase 3 must
+  define an explicit ownership mapping instead of assuming embedding compatibility
+  implies shared access.
+
+## Live legacy import (2026-09-09)
+
+- Imported **4,027** approved records from `openclaw-memories` into Forge's
+  owned collection using the staged, per-agent mappings. Source collections
+  were read-only throughout.
+- Final namespace counts: `zatch` 889, `main` 1,278 (including 25 approved
+  `self → main` records), `zeke` 1,146, and `axl` 714.
+- The 1,512 records without text and 500 ambiguous `self` records remain
+  excluded. The rollback export remains available at
+  `rollback/2026-09-06-pre-import.json`.
+- Two importer fixes discovered during the live run are committed: native
+  numeric Qdrant IDs are preserved for vector re-fetch, and an existing
+  namespace/content-hash pair is skipped so interrupted imports can resume
+  without duplicates.
+
+## Recall safety audit (2026-09-09)
+
+- A read-only audit found 32 records that the recall path refuses to inject:
+  25 secret-pattern matches and 7 encoded-instruction matches. Details are in
+  [RECALL_SAFETY_AUDIT_2026-09-09.md](RECALL_SAFETY_AUDIT_2026-09-09.md).
+- With Jonny's explicit approval, all 32 flagged records were soft-deleted;
+  post-quarantine verification found zero flagged live records.
+
+## Remaining limitations / next work
+
+- Enable a single-session observe-only auto-recall pilot before any injection
+  mode.
+- Real gateway installation and hook smoke test (restart requires Jonny's OK).
+- Hash lookup plus upsert is not a distributed uniqueness transaction across
+  separate plugin processes. Same-process concurrent stores are serialized.
+- Supersede is explicitly non-transactional with recoverable partial failure,
+  not atomic replacement.
+- Temporal ranking decay and capture-cadence parity.
+- Phase 7 markdown/wiki bridge: Forge/Qdrant remains authoritative; the Obsidian
+  vault will be a derived, provenance-linked view. The adopted design references
+  are `obsidian-markdown`/`obsidian-bases` from
+  [`kepano/obsidian-skills`](https://github.com/kepano/obsidian-skills),
+  session-start context loading from
+  [`breferrari/obsidian-mind`](https://github.com/breferrari/obsidian-mind), and
+  `timeless`/`dated`/`pointer` freshness plus scheduled consolidation from
+  [`eugeniughelbur/obsidian-second-brain`](https://github.com/eugeniughelbur/obsidian-second-brain).
+  Their vault-as-source-of-truth model, separate local embedding stack, and
+  large command taxonomies are explicitly out of scope.
+- Dependency audit reports existing Vitest/Vite/esbuild development-tool advisories;
+  a test-toolchain major-version update is separate from this correctness pass.
+
+## References used
+
+- [Architecture](ARCHITECTURE.md) and prior status/parallel-run plan.
+- Scoped SOLID reference: `../../shared/reference/SOLID.md` from the repository root.
+- Workspace skill: `skills/karpathy-coding-guidelines/SKILL.md`.
+- [Qdrant filtering: is_empty](https://qdrant.tech/documentation/search/filtering/#is-empty)
+  explicitly matches missing/null/empty-array payload values.
+- Installed OpenClaw `docs/plugins/building-plugins.md`, `docs/plugins/tool-plugins.md`,
+  `dist/plugin-sdk/plugin-entry.d.ts` and its referenced hook/tool types.
+- [OpenClaw plugin development](https://docs.openclaw.ai/plugins/building-plugins).
+
+## Follow-up: list pagination (2026-09-06)
+
+List now accepts `cursor` and returns `nextCursor` (null at the end). UUID and
+safe integer point-ID cursors round-trip unchanged; the old row-offset API and
+invalid cursors fail validation before queries. Namespace, category, and deletion
+filters remain server-side on every page. Regression covers multi-page UUID
+traversal with no duplicate/missing fixture IDs and exclusion of deleted/foreign
+records against disposable Qdrant.
+Reference: https://api.qdrant.tech/api-reference/points/scroll-points

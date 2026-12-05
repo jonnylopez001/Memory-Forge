@@ -1,0 +1,192 @@
+# Architecture — openclaw-memory-qdrant-forge
+
+## Decision: Option C (lean on existing data, owned writes)
+
+Date locked: **2026-08-12**.
+
+The plugin **reads** from selected existing memory-core collections but **never writes** to them. All writes go to a plugin-owned Qdrant collection at our own alias. Side-by-side operation was a testing phase; the intended end state is Forge as the sole OpenClaw memory-slot owner. OpenClaw allows only one plugin per `plugins.slots.memory` slot, and cutover requires a verified host capability and migration plan.
+
+## Plugin identity
+
+- **Package:** `@jonnylopez/openclaw-memory-qdrant-forge`
+- **Plugin ID:** `memory-qdrant-forge`
+- **Kind:** manifest declares the exclusive `memory` kind. The runtime registers a preliminary read-only provider; do not select it for `plugins.slots.memory` until authorization, gateway integration, and migration are verified end to end.
+- **Manifest:** `openclaw.plugin.json` declares the nine `forge_memory_*` tools and a generated config schema. `package.json` declares `openclaw.extensions` plus the tested OpenClaw compatibility metadata. Tool names are prefixed to coexist with memory-core.
+
+## Vector store
+
+- **Backend:** Qdrant (`http://10.0.0.238:30413` since the host move; `QDRANT_URL` overrides this fallback)
+- **Own collection:** `openclaw_memory_forge_v1` (versioned)
+- **Live alias:** `openclaw_memory_forge_active` (all normal vector operations use this alias; bootstrap manages the concrete versioned collection). Restored on the moved server 2026-09-30 after read-only verification of the 4,027-point collection.
+- **Migration strategy:** create new versioned collection → re-embed / import → validate → swap alias → keep the old collection until the rollback window expires.
+
+## Embeddings
+
+- **Provider:** Ollama (local) with `qwen3-embedding:8b`, 4096-dim Cosine.
+- **Compatibility:** matches existing memory-core data exactly. Cross-collection queries have meaningful vector alignment.
+- **Adapter:** `EmbeddingProvider` interface; Ollama implementation first; OpenAI-compatible endpoint as optional fallback.
+
+## Read-only sources (Option C)
+
+The plugin may query these collections for additional recall context. Every result carries a `source: "external-readonly"` provenance flag plus the source collection name.
+
+| Collection      | Why included                                                          |
+|-----------------|-----------------------------------------------------------------------|
+| openclaw-memories     | memory-core active working set                                    |
+| openclaw-knowledge     | memory-core compiled / wiki layer                                |
+| openclaw-memories-dev | full memory-core schema, 4 pts — cheap and a useful reference    |
+
+**Excluded:**
+
+- `openclaw-sessions`  — live session pipe; signal/noise does not justify the fan-out cost
+- `session-archive`    — excluded by direction
+- `openclaw_memories`  — empty underscore variant
+- `shared-knowledge`   — 768-dim (different embedder); including it would force a second embedding provider for read-only
+
+List is operator-configurable through `readOnlySources`. External queries now enforce
+the same canonical namespace and deletion predicate as owned reads. Legacy records
+without compatible namespace payloads are excluded until an explicit import/adapter
+maps them; compatible embeddings alone do not establish access scope.
+
+## Namespace policy
+
+Every memory record (in our own collection) carries a namespace string.
+
+```
+agent=<agent-id>:user=<user-id>[:project=<project-id>[:environment=<env>]]
+```
+
+Examples:
+
+- `agent=main:user=jonathan`
+- `agent=main:user=jonathan:project=openclaw-memory-forge`
+- `agent=ops:user=jonathan:environment=lab`
+
+**Enforcement:** every Qdrant operation on the plugin-owned collection carries a namespace filter BEFORE ranking. Missing namespace on input → fail-closed, no global fallback. Cross-namespace queries are not supported by design.
+
+## Memory record schema (v1)
+
+```ts
+type MemoryRecord = {
+  id: string;             // UUID
+  namespace: string;      // see namespace policy
+  text: string;
+  contentHash: string;
+  embedding: number[];    // 4096-dim Cosine
+  category: "fact" | "preference" | "decision" | "project" | "episode" | "runbook";
+  tags: string[];
+  importance: number;     // 0.0–1.0
+  confidence: number;     // 0.0–1.0
+  source: "explicit" | "auto-capture" | "import";
+  sourceSessionId?: string;
+  sourceRef?: string;
+  supersedesId?: string;
+  createdAt: string;      // ISO 8601
+  updatedAt: string;
+  expiresAt?: string;
+  deletedAt?: string;
+  safety: {
+    redacted: boolean;
+    injectionRisk: "low" | "medium" | "high";
+    reviewed: boolean;
+  };
+};
+```
+
+## Tool surface
+
+| Tool             | Purpose                                                              |
+|------------------|----------------------------------------------------------------------|
+| `forge_memory_store`   | Validate, redact, dedupe, embed, persist, return ID + provenance     |
+| `forge_memory_recall`  | Fan-out: own collection + read-only sources; results tagged          |
+| `forge_memory_list`    | Paginated scoped listing                                             |
+| `forge_memory_get`     | Read a record, following supersede aliases by default                |
+| `forge_memory_update`  | Update by ID or supersede                                             |
+| `forge_memory_forget`  | ID-based soft delete; query-based delete requires disambiguation     |
+| `forge_memory_export`  | Authorized namespace export; vectors excluded by default             |
+| `forge_memory_import`  | Explicitly mapped, dry-run-capable legacy source import              |
+| `forge_memory_status`  | Plugin / Qdrant / embedding health, counts, last error                |
+
+## Ranking pipeline (Phase 4)
+
+`forge_memory_recall` orders results per bucket (owned / external-readonly) in
+three steps (`src/ranking.ts`):
+
+1. **Dense** — Qdrant cosine similarity over the namespace-filtered search
+   (`minimumScore` threshold applied at the database).
+2. **Hybrid fusion** — a client-side BM25 score over the fetched
+   candidates' texts, min-max normalised within the bucket, added to the
+   raw dense cosine at `retrieval.lexicalWeight` (default `0.3`).
+   Recovers exact-keyword matches that dense embeddings underscore
+   without needing sparse-vector infrastructure in Qdrant.
+3. **MMR** — maximal marginal relevance over the record embeddings
+   (`retrieval.mmrLambda`, default `0.7`) so near-duplicates don't crowd
+   out distinct records. Missing embeddings count as fully distinct.
+
+The owned-first merge policy is unchanged; truncation to
+`maxInjectedChars` happens after selection so the lexical scorer sees
+full text.
+
+## Controlled automation (Phase 5)
+
+Opt-in hooks (`src/lifecycle.ts`), both **off by default** via
+`automation.autoRecall` / `automation.autoCapture`. Enabling either also
+requires pinning `automation.namespace` and an exact `automation.binding`
+(session key, sender ID, channel ID, account ID) — the plugin refuses to wire an
+automation that would guess where memories live or get written.
+
+- **Auto-recall** — `before_prompt_build`: embeds the tail of the turn
+  prompt as the recall query and returns matching memories as
+  `prependContext`. Failures never break the turn (logged, hook returns
+  void).
+- **Auto-capture** — `message_received`: stores qualifying inbound
+  messages as `episode` records with `source=auto-capture`, low
+  importance/confidence.
+
+Both pass through gates in addition to the store/recall pipelines' own
+validation: secret rejection + injection quarantine (`src/safety.ts`),
+length bounds (`captureMinChars`/`captureMaxChars`), exact-duplicate
+suppression for the process lifetime, and an hourly rate limit
+(`maxCapturesPerHour`).
+
+## Safety controls (initial set)
+
+- **Reject before embedding** — passwords, API keys, tokens, private keys, certificate key material, full connection strings. Detection runs before the embedding call.
+- **Prompt-injection scan** — on every `forge_memory_store` input and every recall output. High-risk content is quarantined, not auto-stored.
+- **No secret material in vectors** — the vector representation itself can leak semantic info; secret-like text is never allowed to reach the embedder.
+- **Namespace isolation** — enforced in the Qdrant query predicate, not as a post-filter.
+- **Read-only source marking** — results from `readOnlySources` carry `source: "external-readonly"` plus the source name so downstream consumers can apply their own trust policy.
+
+## Build phases
+
+Per the original plan (`openclaw-independent-qdrant-memory-plugin-plan.md`):
+
+| Phase | Scope |
+|-------|-------|
+| **0** | Discovery + inventory + sensitivity classification |
+| **1** | Foundation (scaffold, config, Qdrant client, embeddings, `forge_memory_status`) |
+| **2** | Explicit memory MVP (`forge_memory_store`, `forge_memory_recall`, `forge_memory_list`, `forge_memory_forget`, `forge_memory_update`, `forge_memory_export`) |
+| **3** | Existing data import (optional, controlled, dry-run first, batch IDs, rollback). **See brain-dump:** when the wiki layer is author-side, install `obsidian-markdown` + `obsidian-bases` skills from `kepano/obsidian-skills` so the agent writes Obsidian-Flavored Markdown properly. Reference: [`memory/2026-08-15-2230-obsidian-repos-braindump.md`](../../../memory/2026-08-15-2230-obsidian-repos-braindump.md). **Decision (2026-08-15):** do NOT capture the write pipeline as a skill — the plugin's `forge_memory_store` tool IS the write abstraction. A skill would duplicate what the tool already enforces. |
+| **4** | Retrieval quality (hybrid ranking, MMR, eval corpus, thresholds) |
+| **5** | Controlled automation (auto-recall, candidate-based auto-capture, opt-in only) |
+| **6** | Optional Active Memory integration (recall-tool allowlist, no dependency) |
+| **7** | Wiki layer — Qdrant/Forge records remain the authoritative, namespaced and auditable memory store; the Markdown vault is a human-readable **derived** surface, never a competing write path. Build tiered compilation from records into linked project/decision/runbook notes, with stable Forge record IDs/provenance on every generated note. Adopt `obsidian-markdown` and `obsidian-bases` from [`kepano/obsidian-skills`](https://github.com/kepano/obsidian-skills) for Obsidian-Flavored Markdown and Bases authoring. Lift the session-start context-loading pattern from [`breferrari/obsidian-mind`](https://github.com/breferrari/obsidian-mind) only after the Forge pilot proves recall quality. Lift the `timeless` / `dated` / `pointer` freshness taxonomy and scheduled consolidation/reconciliation patterns from [`eugeniughelbur/obsidian-second-brain`](https://github.com/eugeniughelbur/obsidian-second-brain). Do **not** adopt their vault-as-source-of-truth, separate local embedding stack, or large command taxonomy. |
+
+## Local working tree
+
+`/home/openclaw/.openclaw/workspace/zatch/JDLLXDSK00/Projects/openclaw-memory-qdrant-forge/`
+
+NAS-backed via SharePool. `node_modules/` is not committed.
+
+## Gitea remote
+
+`http://10.0.0.223:30008/openclaw_zatch/openclaw-memory-qdrant-forge.git`
+
+## Correctness review (2026-09-06)
+
+See [STATUS.md](./STATUS.md) for the fixes, current verification, compatibility changes,
+and remaining limitations. Recall rechecks secrets/injection risk before truncation,
+excludes expired/tombstoned records, and emits bounded escaped untrusted-reference
+context. Supersede persists first, then retires; partial retirement failure returns
+`supersede_incomplete` with both IDs. Exact hash deduplication is a database lookup,
+not a distributed uniqueness transaction.

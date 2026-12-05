@@ -1,0 +1,76 @@
+{
+  "name": "@jonnylopez/openclaw-memory-qdrant-forge",
+  "version": "2026.12.3",
+  "description": "Independent OpenClaw memory plugin backed by Qdrant + Ollama. Reads from selected memory-core collections, writes to a plugin-owned collection.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint:types": "tsc -p tsconfig.json --noEmit",
+    "check:sdk": "node scripts/check-sdk.mjs",
+    "manifest:generate": "tsx scripts/generate-manifest.ts",
+    "manifest:check": "tsx scripts/generate-manifest.ts --check",
+    "test:qdrant": "tsx scripts/qdrant-regression.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "@qdrant/js-client-rest": "^1.20.0",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "openclaw": "2026.12.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.12",
+    "typescript": "^5.6.0",
+    "vite": "^8.3.7",
+    "vitest": "^5.1.0"
+  },
+  "keywords": [
+    "openclaw",
+    "plugin",
+    "memory",
+    "qdrant",
+    "ollama"
+  ],
+  "author": "Jonny Lopez",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "http://10.0.0.223:30008/openclaw_zatch/openclaw-memory-qdrant-forge.git"
+  },
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "compat": {
+      "pluginApi": "2026.12.3",
+      "minGatewayVersion": "2026.12.3"
+    },
+    "build": {
+      "openclawVersion": "2026.12.3",
+      "pluginSdkVersion": "2026.12.3"
+    }
+  },
+  "overrides": {
+    "undici": "^7.30.1"
+  }
+}

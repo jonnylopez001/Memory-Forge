@@ -1,0 +1,28 @@
+{
+  "format": "forge-rollback-v1",
+  "createdAt": "2026-09-07T03:44:42.943Z",
+  "collection": "openclaw_memory_forge_v1",
+  "namespaces": [
+    {
+      "namespace": "agent=zatch:user=jonathan:environment=lab",
+      "count": 0,
+      "points": []
+    },
+    {
+      "namespace": "agent=main:user=jonathan:environment=lab",
+      "count": 0,
+      "points": []
+    },
+    {
+      "namespace": "agent=zeke:user=jonathan:environment=lab",
+      "count": 0,
+      "points": []
+    },
+    {
+      "namespace": "agent=axl:user=jonathan:environment=lab",
+      "count": 0,
+      "points": []
+    }
+  ],
+  "notes": "Pre-import rollback export. No source or Forge records were modified while producing this artifact."
+}
