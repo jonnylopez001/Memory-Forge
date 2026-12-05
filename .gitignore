@@ -35,3 +35,4 @@ coverage/
 
 # Qdrant local snapshots (do not commit user data)
 qdrant-snapshots/
+*.tgz
