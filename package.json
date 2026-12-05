@@ -1,6 +1,6 @@
 {
   "name": "@jonnylopez001/openclaw-memory-qdrant-forge",
-  "version": "2026.12.3",
+  "version": "2026.12.4",
   "description": "Independent OpenClaw memory plugin backed by Qdrant + Ollama. Reads from selected memory-core collections, writes to a plugin-owned collection.",
   "type": "module",
   "main": "./dist/index.js",
