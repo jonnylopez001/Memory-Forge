@@ -2,9 +2,11 @@
   "id": "memory-qdrant-forge",
   "name": "Memory Forge (Qdrant)",
   "version": "2026.12.5",
-  "description": "Independent OpenClaw memory plugin. Qdrant vector store + Ollama embeddings. Option C: reads selected memory-core collections for reuse, writes to a plugin-owned collection at its own alias.",
+  "description": "Independent OpenClaw memory plugin. Qdrant vector store + Ollama/OpenAI embeddings. Option C: reads selected memory-core collections for reuse, writes to a plugin-owned collection at its own alias.",
   "kind": "memory",
-  "categories": ["memory"],
+  "categories": [
+    "memory"
+  ],
   "entry": "./dist/index.js",
   "activation": {
     "onStartup": true
@@ -23,50 +25,285 @@
     ]
   },
   "configSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
     "properties": {
       "qdrant": {
         "type": "object",
         "properties": {
-          "url": { "type": "string", "description": "Qdrant server URL (HTTPS required for non-loopback)" },
-          "apiKey": { "type": "string", "description": "Qdrant API key (from env QDRANT_API_KEY)" },
-          "defaultCollection": { "type": "string", "default": "openclaw_memory_forge_active" },
-          "timeoutMs": { "type": "integer", "default": 5000 }
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "apiKeyEnv": {
+            "default": "QDRANT_API_KEY",
+            "type": "string",
+            "minLength": 1
+          },
+          "collectionAlias": {
+            "default": "openclaw_memory_forge_active",
+            "type": "string",
+            "minLength": 1
+          },
+          "timeoutMs": {
+            "default": 5000,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
         },
-        "required": ["url"]
+        "required": [
+          "url"
+        ]
       },
       "embedding": {
         "type": "object",
         "properties": {
-          "baseUrl": { "type": "string", "default": "http://100.68.79.99:11434/v1" },
-          "model": { "type": "string", "default": "qwen3-embedding:8b" },
-          "dimensions": { "type": "integer", "default": 4096 }
-        }
+          "provider": {
+            "default": "ollama",
+            "type": "string",
+            "enum": [
+              "ollama",
+              "openai"
+            ]
+          },
+          "baseUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "dimensions": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "baseUrl",
+          "model",
+          "dimensions"
+        ]
       },
       "readOnlySources": {
+        "default": [],
         "type": "array",
-        "items": { "type": "string" },
-        "default": ["openclaw-memories", "openclaw-knowledge", "openclaw-memories-dev"],
-        "description": "Memory-core collections to read from (excludes 768-dim shared-knowledge)"
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
       },
       "providerOwnerNamespaces": {
+        "default": {},
         "type": "object",
-        "properties": {
-          "main": { "type": "string", "default": "agent=main:user=jonathan" },
-          "zatch": { "type": "string", "default": "agent=zatch:user=jonathan" },
-          "zeke": { "type": "string", "default": "agent=zeke:user=jonathan" },
-          "axl": { "type": "string", "default": "agent=axl:user=jonathan" }
+        "propertyNames": {
+          "type": "string",
+          "minLength": 1
+        },
+        "additionalProperties": {
+          "type": "string",
+          "minLength": 1
         }
       },
-      "behavior": {
+      "legacyImport": {
+        "default": {},
         "type": "object",
         "properties": {
-          "defaultMaxRecall": { "type": "integer", "default": 10 },
-          "alias": { "type": "string", "default": "openclaw_memory_forge_active" },
-          "requireHttps": { "type": "boolean", "default": true }
+          "mappings": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "payloadFilter": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "source",
+                "namespace"
+              ]
+            }
+          },
+          "unscopedPolicy": {
+            "default": "skip",
+            "type": "string",
+            "enum": [
+              "skip",
+              "derive",
+              "agent-only"
+            ]
+          },
+          "defaultAgent": {
+            "default": "legacy",
+            "type": "string",
+            "minLength": 1
+          },
+          "maxRecords": {
+            "default": 1000,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 10000
+          },
+          "dryRun": {
+            "default": false,
+            "type": "boolean"
+          }
+        }
+      },
+      "scoping": {
+        "default": {},
+        "type": "object",
+        "properties": {
+          "requireNamespace": {
+            "default": true,
+            "type": "boolean"
+          },
+          "defaultEnvironment": {
+            "default": "lab",
+            "type": "string",
+            "enum": [
+              "lab",
+              "dev",
+              "test",
+              "prod"
+            ]
+          }
+        }
+      },
+      "retrieval": {
+        "default": {},
+        "type": "object",
+        "properties": {
+          "candidateLimit": {
+            "default": 20,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "resultLimit": {
+            "default": 5,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "minimumScore": {
+            "default": 0.65,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "maxInjectedChars": {
+            "default": 1200,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "lexicalWeight": {
+            "default": 0.3,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "mmrLambda": {
+            "default": 0.7,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "automation": {
+        "default": {},
+        "type": "object",
+        "properties": {
+          "autoRecall": {
+            "default": false,
+            "type": "boolean"
+          },
+          "autoRecallMode": {
+            "default": "inject",
+            "type": "string",
+            "enum": [
+              "inject",
+              "prepend"
+            ]
+          },
+          "autoCapture": {
+            "default": false,
+            "type": "boolean"
+          },
+          "maxCapturesPerHour": {
+            "default": 10,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "captureMinChars": {
+            "default": 40,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "captureMaxChars": {
+            "default": 2000,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "object",
+            "properties": {
+              "sessionKey": {
+                "type": "string",
+                "minLength": 1
+              },
+              "senderId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "channelId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "accountId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "sessionKey",
+              "senderId",
+              "channelId",
+              "accountId"
+            ]
+          }
         }
       }
-    },
-    "required": ["qdrant"]
+    }
   }
 }

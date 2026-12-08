@@ -9,6 +9,7 @@
  *   variable, and returns either a fully-typed config or a structured issues
  *   list (so the entry-point can log specific problems).
  * - The env-var lookup is injectable (`env` parameter) for testability.
+ * - NO hardcoded infrastructure defaults - all values must be provided via config or env.
  */
 
 import { z } from "zod";
@@ -25,10 +26,10 @@ export const PluginConfigSchema = z.object({
     timeoutMs: z.number().int().positive().default(5000),
   }),
   embedding: z.object({
-    provider: z.enum(["ollama", "openai"]),
-    baseUrl: z.string().url().default("http://localhost:11434"),
-    model: z.string().min(1).default("qwen3-embedding:8b"),
-    dimensions: z.number().int().positive().default(4096),
+    provider: z.enum(["ollama", "openai"]).default("ollama"),
+    baseUrl: z.string().url(),
+    model: z.string().min(1),
+    dimensions: z.number().int().positive(),
   }),
   readOnlySources: z.array(z.string().min(1)).default([]),
   /** Explicit owner-private namespace per agent; no implicit access. */
@@ -99,113 +100,83 @@ export const PluginConfigSchema = z.object({
       maxInjectedChars: z.number().int().positive().default(1200),
       /** Weight of the BM25 lexical signal in the hybrid ranking (Phase 4). */
       lexicalWeight: z.number().min(0).max(1).default(0.3),
-      /** MMR relevance-vs-diversity tradeoff: 1 = pure relevance. */
+      /** MMR diversification lambda (0 = max diversity, 1 = max relevance). */
       mmrLambda: z.number().min(0).max(1).default(0.7),
     })
     .prefault({}),
   automation: z
     .object({
       autoRecall: z.boolean().default(false),
-      /** Observe recalled candidates without adding them to the model prompt. */
-      autoRecallMode: z.enum(["observe", "inject"]).default("inject"),
+      autoRecallMode: z.enum(["inject", "prepend"]).default("inject"),
       autoCapture: z.boolean().default(false),
-      /** Namespace both automations operate in; required when either flag is on. */
-      namespace: z.string().optional(),
-      /** Exact trusted runtime route allowed to use the pinned namespace. */
-      binding: z.object({
-        sessionKey: z.string().min(1),
-        senderId: z.string().min(1),
-        channelId: z.string().min(1),
-        accountId: z.string().min(1),
-      }).optional(),
-      /** Auto-capture rate limit per rolling hour. */
       maxCapturesPerHour: z.number().int().positive().default(10),
       captureMinChars: z.number().int().positive().default(40),
       captureMaxChars: z.number().int().positive().default(2000),
+      namespace: z.string().optional(),
+      binding: z
+        .object({
+          sessionKey: z.string().min(1),
+          senderId: z.string().min(1),
+          channelId: z.string().min(1),
+          accountId: z.string().min(1),
+        })
+        .optional(),
     })
     .prefault({}),
 });
 
+/* -------------------------------------------------------------------------- */
+/* Types                                                                      */
+/* -------------------------------------------------------------------------- */
+
 export type PluginConfig = z.infer<typeof PluginConfigSchema>;
-
-export const DEFAULT_READ_ONLY_SOURCES = [
-  "openclaw-memories",
-  "openclaw-knowledge",
-  "openclaw-memories-dev",
-] as const;
-
-/* -------------------------------------------------------------------------- */
-/* Defaults                                                                   */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Built by parsing an empty-ish object through the schema with env-driven
- * overrides for the Qdrant URL, Ollama base URL, embedding model, and
- * embedding dimensions. Single source of truth for the defaults.
- */
-export const DEFAULT_CONFIG: PluginConfig = PluginConfigSchema.parse({
-  qdrant: {
-    url: process.env.QDRANT_URL ?? "http://10.0.0.238:30413",
-  },
-  embedding: {
-    provider: "ollama",
-    baseUrl: process.env.OLLAMA_BASE_URL ?? "http://localhost:11434",
-    model: process.env.EMBEDDING_MODEL ?? "qwen3-embedding:8b",
-    dimensions: Number.parseInt(process.env.EMBEDDING_DIMENSIONS ?? "4096", 10),
-  },
-  readOnlySources: [...DEFAULT_READ_ONLY_SOURCES],
-});
-
-/* -------------------------------------------------------------------------- */
-/* Result types                                                               */
-/* -------------------------------------------------------------------------- */
-
-export type ConfigIssue = {
-  path: string;
-  message: string;
-};
 
 export type ResolvedSecrets = {
   qdrantApiKey: string | null;
 };
 
-export type LoadConfigResult =
-  | { ok: true; value: PluginConfig; secrets: ResolvedSecrets }
-  | { ok: false; issues: ConfigIssue[] };
+/* -------------------------------------------------------------------------- */
+/* Config loader                                                              */
+/* -------------------------------------------------------------------------- */
 
-/* -------------------------------------------------------------------------- */
-/* Loader                                                                     */
-/* -------------------------------------------------------------------------- */
+export type ConfigResult =
+  | { ok: true; value: PluginConfig; secrets: ResolvedSecrets }
+  | { ok: false; issues: string[] };
 
 /**
- * Validate raw OpenClaw config + resolve secrets.
+ * Validate and resolve config. Accepts raw JSON from OpenClaw and an optional
+ * env object (defaults to `process.env`). Returns a typed config plus the
+ * resolved Qdrant API key (pulled from the configured env var).
  *
- * - `raw === undefined | null` falls back to `DEFAULT_CONFIG`.
- * - On validation failure, returns `{ ok: false, issues }` with one entry
- *   per zod issue, each carrying the dotted path + message.
- * - The Qdrant API key is read from `env[config.qdrant.apiKeyEnv]`. The
- *   resolved key is never logged (callers get a boolean via `apiKeyPresent`,
- *   not the value itself).
+ * The Qdrant API key is NEVER stored in the config object itself — it lives
+ * only in the returned `secrets` so it can be passed to the client wrapper
+ * without leaking into logs or serialized state.
  */
 export function loadConfig(
   raw: unknown,
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): LoadConfigResult {
-  const input = raw === undefined || raw === null ? DEFAULT_CONFIG : raw;
-  const parsed = PluginConfigSchema.safeParse(input);
+  env: Record<string, string | undefined> = process.env,
+): ConfigResult {
+  const parsed = PluginConfigSchema.safeParse(raw);
   if (!parsed.success) {
-    const issues: ConfigIssue[] = parsed.error.issues.map((i) => ({
-      path: i.path.join(".") || "(root)",
-      message: i.message,
-    }));
-    return { ok: false, issues };
+    return {
+      ok: false,
+      issues: parsed.error.issues.map(
+        (i) => `${i.path.join(".") || "root"}: ${i.message}`,
+      ),
+    };
   }
+
   const value = parsed.data;
   const apiKeyVar = value.qdrant.apiKeyEnv;
   const qdrantApiKey = env[apiKeyVar]?.trim() || null;
+
   return {
     ok: true,
     value,
     secrets: { qdrantApiKey },
   };
 }
+
+/* -------------------------------------------------------------------------- */
+/* No DEFAULT_CONFIG export - all values must be explicitly provided          */
+/* -------------------------------------------------------------------------- */

@@ -23,7 +23,8 @@ function setup() {
   const hooks = new Map<string, unknown>();
   const registerMemoryCapability = vi.fn();
   plugin.register({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    pluginConfig: { qdrant: { url: "http://127.0.0.1:1" }, embedding: { provider: "ollama" },
+    pluginConfig: { qdrant: { url: "http://127.0.0.1:1" },
+      embedding: { provider: "ollama", baseUrl: "http://127.0.0.1:11434", model: "qwen3-embedding:8b", dimensions: 4096 },
       providerOwnerNamespaces: { zatch: namespace }, automation: { autoRecall: true, autoCapture: true } },
     registerMemoryCapability,
     registerTool: (factory: any, opts) => { expect(factory.contextVersion).toBe(2); tools.set(opts!.name!, factory.create); },

@@ -35,7 +35,7 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "openclaw": "2026.12.3"
+    "openclaw": ">=2026.12.3"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
@@ -62,12 +62,14 @@
       "./dist/index.js"
     ],
     "compat": {
-      "pluginApi": "2026.12.3",
-      "minGatewayVersion": "2026.12.3"
+      "pluginApi": ">=2026.12.3"
+    },
+    "install": {
+      "minHostVersion": ">=2026.12.3"
     },
     "build": {
-      "openclawVersion": "2026.12.3",
-      "pluginSdkVersion": "2026.12.3"
+      "openclawVersion": "2026.12.5",
+      "pluginSdkVersion": "2026.12.5"
     }
   },
   "overrides": {

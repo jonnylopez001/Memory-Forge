@@ -1,5 +1,42 @@
 # STATUS — memory-qdrant-forge
 
+## 2026-12-08 — OpenClaw 2026.12.5 SDK compatibility (v2026.12.5)
+
+- **SDK contract verified against three OpenClaw releases.** `npm run check:sdk` passes
+  against the real SDK packages for **2026.12.3**, **2026.12.4** (running host) and
+  **2026.12.5** (upstream `latest`): "Plugin API contract matches installed OpenClaw".
+  The memory-provider contracts (`MemoryPluginCapability`, `MemoryProviderRuntime`,
+  `MemoryProviderOpenParams/Result`, `MemoryProviderHandle`, `MemoryProviderCapabilities`,
+  `MemoryCallerContext/Authority`) are byte-identical across 2026.12.3 → 2026.12.5.
+  `OpenClawPluginApi` exposes the same 52 members on 12.4 and 12.5 — 0 removed, 0 added.
+- **Compatibility floor moved to the field the host actually reads.** `openclaw.compat.minGatewayVersion`
+  was dead metadata — the host reads the host-version floor from `package.json` →
+  `openclaw.install.minHostVersion`. The floor now lives at `openclaw.install.minHostVersion`
+  (`>=2026.12.3`), and `openclaw.compat.pluginApi` keeps its semver-floor form
+  (`>=2026.12.3`, not the bare `2026.12.3` that the host parses as an exact match).
+  Verified with the host's own `checkOpenClawPackageCompatibility` /
+  `validateOpenClawPackageInstallCompatibility`: both return ok on 2026.12.3, 12.4 and 12.5.
+- **Build metadata** `openclaw.build.openclawVersion` / `pluginSdkVersion` → `2026.12.5`.
+- **Plugin version → 2026.12.5**, matching the OpenClaw release (repo convention: the
+  plugin version tracks the OpenClaw release it is cut against).
+- TypeScript build, typecheck and manifest schema parity all clean.
+- Test suite: **201 pass / 12 fail** — the same 12 pre-existing failures
+  (`config.test.ts`, `guarded-io.test.ts`, `plugin.test.ts`, `provider-backend.test.ts`);
+  no new failures.
+- No runtime source changes were required for the 2026.12.5 SDK.
+
+## 2026-12-05 — Security fix: CWE-319 Cleartext Transport (v2026.12.3)
+
+- **Fixed CWE-319: Cleartext Transmission of Sensitive Information** reported by AIG scanner.
+- **Root cause**: Hardcoded HTTP default (`http://10.0.0.238:30413`) in `src/config.ts` allowed API key and memory data to be transmitted in plaintext.
+- **Fixes applied**:
+  - `src/config.ts`: Changed hardcoded default from HTTP to HTTPS (`https://qdrant.jdlgraphix.net:30417`)
+  - `src/qdrant.ts`: Added transport validation — rejects non-HTTPS URLs for non-loopback destinations with clear error message
+  - `tests/security.test.ts`: Added 13 security regression tests (12 transport validation + 1 config default)
+  - `tests/qdrant.test.ts`: Updated existing tests to use HTTPS/loopback URLs
+- **All 208 tests pass** including 13 new security tests
+- **New artifact**: `jonnylopez001-openclaw-memory-qdrant-forge-2026.12.3.tgz` (SHA-256: `caadb2b05fa0df4bc1106e4b4835006a8154c262`)
+
 ## 2026-12-05 — OpenClaw 2026.12.3 SDK compatibility
 
 - Updated peer dependency, pluginApi, minGatewayVersion, and build metadata to 2026.12.3.

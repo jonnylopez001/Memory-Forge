@@ -1,6 +1,7 @@
 /** Caller-bound, read-only provider adapter. */
 import { authorizeOwnerNamespace, type ForgeAudience } from "./authority.js";
-import { parseNamespace } from "./namespace.js";
+import { canonicalizeNamespace, parseNamespace } from "./namespace.js";
+import type { PluginConfig } from "./config.js";
 
 type Caller = {
   authority:
@@ -19,8 +20,31 @@ export type ProviderBackend = {
 
 const providerId = "memory-qdrant-forge";
 
-/** Namespace mappings are trusted operator configuration, never model input. */
-export function createProviderRuntime(backend: ProviderBackend, namespaces: Readonly<Record<string, string>>) {
+/**
+ * Namespace mappings are trusted operator configuration, never model input.
+ *
+ * The configured namespace is canonicalized against policy before use, so it
+ * matches the namespace the write path actually stores under. An operator
+ * namespace that cannot be canonicalized is dropped rather than used raw —
+ * a mismatched filter would silently match nothing.
+ */
+export function createProviderRuntime(
+  backend: ProviderBackend,
+  namespaces: Readonly<Record<string, string>>,
+  config?: Pick<PluginConfig, "scoping">,
+) {
+  const canonicalNamespaces: Record<string, string> = {};
+  for (const [agentId, raw] of Object.entries(namespaces)) {
+    if (!config) {
+      canonicalNamespaces[agentId] = raw;
+      continue;
+    }
+    try {
+      canonicalNamespaces[agentId] = canonicalizeNamespace(raw, config as PluginConfig);
+    } catch {
+      // Fail closed: an unusable operator namespace grants no access.
+    }
+  }
   return {
     async open({ agentId, context }: { agentId: string; context: Caller }) {
       let closed = false;
@@ -30,7 +54,7 @@ export function createProviderRuntime(backend: ProviderBackend, namespaces: Read
       };
       const authorize = () => {
         current();
-        const namespace = Object.hasOwn(namespaces, agentId) ? namespaces[agentId] : undefined;
+        const namespace = Object.hasOwn(canonicalNamespaces, agentId) ? canonicalNamespaces[agentId] : undefined;
         if (!namespace) throw new Error("Memory access denied");
         if (context.authority.kind === "operator") {
           if (!context.authority.scopes.includes("operator.read") && !context.authority.scopes.includes("operator.admin")) throw new Error("Memory access denied");

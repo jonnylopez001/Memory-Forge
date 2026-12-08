@@ -12,7 +12,7 @@ import type { PluginConfig, ResolvedSecrets } from "../src/config.js";
 function makeConfig(overrides: Partial<PluginConfig["qdrant"]> = {}): PluginConfig {
   return {
     qdrant: {
-      url: "http://10.0.0.223:30413",
+      url: "https://qdrant.example.com:30417",
       apiKeyEnv: "QDRANT_API_KEY",
       collectionAlias: "openclaw_memory_forge_active",
       timeoutMs: 5000,
@@ -96,7 +96,7 @@ describe("probeQdrant", () => {
       raw: {
         getCollections: overrides.getCollections ?? (() => Promise.resolve({})),
       },
-      url: "http://10.0.0.223:30413",
+      url: "https://qdrant.example.com:30417",
       hasApiKey: false,
       targetCollection: "openclaw_memory_forge_v1",
       targetAlias: "openclaw_memory_forge_active",

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createProviderRuntime } from "../src/provider.js";
+import { PluginConfigSchema } from "../src/config.js";
 
 const namespace = "agent=zatch:user=owner:environment=lab";
 const owner = { kind: "session" as const, sandboxed: false, audience: { kind: "owner-private" as const, agentId: "zatch" } };
 const backend = () => ({ search: vi.fn().mockResolvedValue([{ id: "a", text: "one\ntwo\nthree", score: 0.8 }, { id: "b", text: "low", score: 0.1 }]), get: vi.fn().mockResolvedValue({ id: "a", text: "one\ntwo\nthree" }), health: vi.fn().mockResolvedValue("ready" as const) });
+const config = PluginConfigSchema.parse({ qdrant: { url: "https://qdrant.example" }, embedding: { provider: "ollama", baseUrl: "http://ollama.example", model: "qwen3-embedding:8b", dimensions: 4096 }, scoping: { requireNamespace: true, defaultEnvironment: "lab" } });
 
 describe("provider runtime", () => {
   it("scopes reads to the mapped owner and honors score and line bounds", async () => {
@@ -55,5 +57,22 @@ describe("provider runtime", () => {
       assertCurrent() { if (revoked) throw new Error("revoked"); },
     } });
     await expect(provider.get({ reference: { providerId: "memory-qdrant-forge", id: "a" } })).rejects.toThrow("revoked");
+  });
+
+  it("canonicalizes an operator namespace that omits the policy environment", async () => {
+    const service = backend();
+    // The write path stores under the canonical namespace (environment=lab).
+    // A configured namespace without the environment must resolve to the same
+    // string, or the read filter matches nothing.
+    const { provider } = await createProviderRuntime(service, { zatch: "agent=zatch:user=owner" }, config).open({ agentId: "zatch", context: { authority: owner, assertCurrent() {} } });
+    await provider.search({ query: "hello" });
+    expect(service.search).toHaveBeenCalledWith(namespace, "hello", 5, 0, expect.any(Function));
+  });
+
+  it("drops an operator namespace that cannot be canonicalized", async () => {
+    const service = backend();
+    const runtime = createProviderRuntime(service, { zatch: "not-a-namespace" }, config);
+    const { provider } = await runtime.open({ agentId: "zatch", context: { authority: owner, assertCurrent() {} } });
+    await expect(provider.search({ query: "hello" })).rejects.toThrow("denied");
   });
 });

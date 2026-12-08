@@ -23,7 +23,7 @@ The `forge_` prefix avoids collisions with memory-core.
 
 ## Development
 
-Node 24+; TypeScript ESM. API contract checked against OpenClaw **2026.11.12**.
+Node 24+; TypeScript ESM. API contract checked against OpenClaw **2026.12.5**.
 
 ```bash
 npm ci --legacy-peer-deps

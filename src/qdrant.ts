@@ -72,6 +72,17 @@ export function createQdrantClient(
     ownedCollection?: string;
   },
 ): QdrantHandle {
+  // Validate transport security: reject non-HTTPS for non-loopback destinations
+  const url = new URL(config.qdrant.url);
+  const hostname = url.hostname.replace(/^\[|\]$/g, ""); // Strip IPv6 brackets
+  const isLoopback = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+  if (url.protocol !== "https:" && !isLoopback) {
+    throw new QdrantError(
+      "bootstrap",
+      `Qdrant URL must use HTTPS for non-loopback destinations (got ${config.qdrant.url})`,
+    );
+  }
+
   const targetAlias = config.qdrant.collectionAlias;
   const ownedCollection =
     overrides?.ownedCollection ?? deriveCollectionFromAlias(config);

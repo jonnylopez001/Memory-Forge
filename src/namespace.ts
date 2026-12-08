@@ -117,6 +117,22 @@ export function buildNamespace(
 }
 
 /**
+ * Canonicalize a namespace string against policy.
+ *
+ * Every write path (store, recall, list, update, forget, export) rebuilds its
+ * namespace through `buildNamespace`, so a stored record's namespace always
+ * carries the policy's default environment. A read path that used the raw
+ * operator string instead would filter on a namespace that no record ever
+ * carries, and silently match nothing.
+ *
+ * Use this wherever a namespace arrives from operator configuration (for
+ * example `providerOwnerNamespaces`) rather than from a tool call.
+ */
+export function canonicalizeNamespace(raw: string, config: PluginConfig): string {
+  return buildNamespace(parseNamespace(raw), config);
+}
+
+/**
  * Validate a namespace string against policy without parsing its parts.
  * Convenience for the Qdrant filter path, where we already have a string
  * and just want to know whether it's safe to push into a filter.
