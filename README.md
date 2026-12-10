@@ -1,40 +1,135 @@
-# openclaw-memory-qdrant-forge
+# Memory Forge for OpenClaw
 
-Independent OpenClaw memory tools and opt-in hooks backed by Qdrant + Ollama.
-**Option C:** read selected source collections; write only to Forge's owned collection.
-Can own OpenClaw's exclusive memory slot while keeping Qdrant data isolated in
-Forge's own collection.
+Memory Forge gives OpenClaw agents long-term memory backed by Qdrant and Ollama.
+It can own OpenClaw’s memory slot and stores new memories in a Forge-owned Qdrant
+collection. It can also search selected existing collections with read-only
+access and namespace filtering.
 
-## Status
+Forge **2026.12.6** is verified on **OpenClaw 2026.12.7**. The SDK contract,
+Gateway plugin load, provider health, and live memory search passed.
 
-Explicit memory operations, dense/BM25 reranking, MMR, and opt-in automation are
-implemented. The September 6 correctness pass fixes deletion visibility, durable
-exact deduplication, supersede ordering, recall safety, and automation binding.
-Forge **2026.12.6** has been verified on **OpenClaw 2026.12.7**. The SDK
-contract check, Gateway plugin load, provider health, and read-only memory
-search passed.
+## Install and configure
 
-See [STATUS](docs/STATUS.md) and [ARCHITECTURE](docs/ARCHITECTURE.md).
+You’ll need Node.js 24 or later to build Forge, an OpenClaw Gateway, a Qdrant
+endpoint, and an embedding model installed in Ollama. Use the same model and
+vector dimensions as any existing collection you want Forge to search.
 
-## Tools
-
-`forge_memory_store`, `forge_memory_recall`, `forge_memory_list`,
-`forge_memory_get`, `forge_memory_update`, `forge_memory_forget`,
-`forge_memory_export`, `forge_memory_status`.
-The `forge_` prefix avoids collisions with memory-core.
-
-Legacy import is available to authenticated Gateway administrators through
-`memory-qdrant-forge.import`. It accepts only configured read-only sources and
-previews by default. Use `dryRun: false` explicitly to write imported records.
+Build a local tarball from this checkout and install it on the Gateway host.
 
 ```bash
-openclaw gateway call memory-qdrant-forge.import --params '{"maxRecords": 10}'
+npm ci --legacy-peer-deps
+npm run build
+npm pack
+openclaw plugins install npm-pack:./jonnylopez001-openclaw-memory-qdrant-forge-2026.12.6.tgz
+```
+
+Merge this example into your OpenClaw configuration. It selects Forge as the
+memory provider and maps the `main` agent to a private namespace. Use the agent
+IDs and namespaces from your installation.
+
+```json
+{
+  "plugins": {
+    "slots": {
+      "memory": "memory-qdrant-forge"
+    },
+    "entries": {
+      "memory-qdrant-forge": {
+        "enabled": true,
+        "config": {
+          "qdrant": {
+            "url": "https://qdrant.example.com",
+            "apiKeyEnv": "QDRANT_API_KEY"
+          },
+          "embedding": {
+            "provider": "ollama",
+            "baseUrl": "http://127.0.0.1:11434",
+            "model": "nomic-embed-text",
+            "dimensions": 768
+          },
+          "providerOwnerNamespaces": {
+            "main": "agent=main:user=owner:environment=prod"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Use HTTPS for remote Qdrant and supply the API key in the Gateway’s environment.
+Forge uses the `openclaw_memory_forge_active` collection alias by default. Add
+collection names to `readOnlySources` to search existing data with matching
+namespace tags. Unscoped legacy records need an explicit import mapping before
+they can be recalled in a Forge namespace.
+
+## Verify the running Gateway
+
+```bash
+openclaw gateway call plugins.list --json
+openclaw gateway call doctor.memory.status --params '{"agentId":"main"}' --json
+openclaw gateway call memory.search --params '{"version":2,"agentId":"main","query":"a detail you have already stored","maxResults":3}' --json
+```
+
+Check that Forge is active, the memory provider reports `ready`, and a search for
+a known memory returns it with `providerId` set to `memory-qdrant-forge`. For a
+fresh collection, store a test memory through an authorized agent first.
+
+If Forge is unloaded after an OpenClaw upgrade, check that the active Forge
+install’s `node_modules/openclaw` link resolves to the release running the
+Gateway. See [OpenClaw’s plugin repair docs](https://docs.openclaw.ai/gateway/doctor/state-and-sessions).
+For a local tarball install, keep the archive handy for any reinstall.
+
+## Memory during ordinary turns
+
+With OpenClaw Active Memory enabled, allow `forge_memory_recall` in the agent’s
+tool policy to let Active Memory search Forge-owned records in that agent’s owner
+namespace. Forge’s own automatic recall and capture hooks are off by default.
+Keep Forge’s `automation.autoRecall` off when Active Memory handles recall.
+
+To pilot automatic capture, add `automation` under the Forge plugin config. Use
+the real runtime binding for one private owner route. Forge skips automation when
+the turn is sandboxed, the audience lacks owner authority, or the route fields
+don’t match.
+
+```json
+{
+  "autoCapture": true,
+  "namespace": "agent=main:user=owner:environment=prod",
+  "binding": {
+    "sessionKey": "agent:main:discord:direct:EXAMPLE_USER_ID",
+    "senderId": "EXAMPLE_USER_ID",
+    "channelId": "discord",
+    "accountId": "EXAMPLE_ACCOUNT_ID"
+  }
+}
+```
+
+## Tools and legacy import
+
+| Tool | Purpose |
+| --- | --- |
+| `forge_memory_store` | Store a memory in the authorized namespace. |
+| `forge_memory_recall` | Search for relevant memories. |
+| `forge_memory_list` | Page through records using `nextCursor`. |
+| `forge_memory_get` | Retrieve a record by ID. |
+| `forge_memory_update` | Edit or supersede a record. |
+| `forge_memory_forget` | Soft-delete a record. |
+| `forge_memory_export` | Export records from an authorized namespace. |
+| `forge_memory_status` | Check Forge, Qdrant, and embedding status. |
+
+For listing, pass `nextCursor` back as `cursor` with the same filters until the
+response returns `null`. Inserts and deletes can affect traversal between pages.
+
+Authenticated Gateway administrators can preview a legacy import from configured
+read-only sources. Set `dryRun: false` only when you’re ready to write the mapped
+records to Forge’s collection.
+
+```bash
+openclaw gateway call memory-qdrant-forge.import --params '{"maxRecords":10}'
 ```
 
 ## Development
-
-Node 24+ and TypeScript ESM. The SDK contract was checked against OpenClaw
-**2026.12.7**.
 
 ```bash
 npm ci --legacy-peer-deps
@@ -45,74 +140,11 @@ npm run manifest:check
 npm run check:sdk
 ```
 
-`check:sdk` locates the global OpenClaw package by default. Set
-`FORGE_OPENCLAW_PACKAGE_ROOT` to a different installed package root if needed.
-Forge uses the host SDK for the compatibility check, not a locally installed peer.
-After config-schema changes, run `npm run manifest:generate` and commit the manifest.
+Set `FORGE_OPENCLAW_PACKAGE_ROOT` to check a specific installed OpenClaw SDK.
+After changing the config schema, run `npm run manifest:generate` and commit the
+updated manifest. To run the Qdrant regression with fresh loopback storage, use
+`npm run test:qdrant -- /absolute/path/to/qdrant`.
 
-For a real, isolated Qdrant regression:
-
-```bash
-npm run test:qdrant -- /absolute/path/to/qdrant
-```
-
-This starts a disposable server with fresh temporary storage, loopback binding,
-telemetry disabled, and fixture vectors. It stops the server afterward and never
-connects to the NAS database. Tested with Qdrant 1.15.5; no Ollama/Gateway required.
-
-## Configuration
-
-Explicit runtime config requires `qdrant.url` and `embedding.provider` (`ollama` is the
-implemented provider). The manifest's config schema is generated from the runtime
-Zod schema. Credentials remain host-managed; never put them into plugin examples.
-When plugin config is absent, Forge defaults to `QDRANT_URL` or the current
-`http://10.0.0.238:30413` endpoint.
-
-Ollama requests use `embedding.timeoutMs` (default 15,000 ms). Increase it if
-the embedding model takes longer to load after idle. Qdrant uses its own
-`qdrant.timeoutMs` setting (default 5,000 ms).
-
-Namespaces use `agent=zatch:user=jonny:environment=lab` syntax. External sources
-must carry a matching canonical namespace; unscoped legacy payloads need an
-explicit mapping/import before they can participate in recall.
-
-Forge declares `forge_memory_recall` for OpenClaw Active Memory deep recall.
-That path uses Forge-owned records and the current agent’s owner namespace.
-The agent’s tool policy must allow the recall tool.
-
-Forge’s own automatic capture and recall are **off by default**. A private,
-unsandboxed owner turn must match the configured namespace and exact runtime
-binding. Use `autoCapture: true` to pilot capture, and keep `autoRecall: false`
-when Active Memory supplies recall. The binding has this shape:
-
-```json
-{
-  "autoRecall": true,
-  "autoCapture": false,
-  "namespace": "agent=zatch:user=jonny:environment=lab",
-  "binding": {
-    "sessionKey": "agent:zatch:discord:direct:EXAMPLE_USER_ID",
-    "senderId": "EXAMPLE_USER_ID",
-    "channelId": "discord",
-    "accountId": "zatch"
-  }
-}
-```
-
-These are illustrative IDs, not a deployment configuration. Use the canonical
-runtime route, not message text or a guessed session key. Missing/mismatched
-identity fields skip automation. One binding supports one route; fleet-wide
-routing is not implemented by repeating one global namespace.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
-
-## Listing pages
-
-`forge_memory_list` returns `items`, the matching `total`, and `nextCursor`.
-Omit `cursor` for page one; pass the returned `nextCursor` unchanged to continue.
-Stop when it is `null`. Keep namespace/category/tag/includeDeleted unchanged.
-Cursors are point IDs (UUIDs or safe nonnegative integer IDs), **not row offsets**;
-the old `offset` argument is rejected. Pagination is not a database snapshot:
-concurrent writes/deletes can change the matching total and traversal.
+See [architecture](docs/ARCHITECTURE.md) for storage and retrieval internals,
+[verification history](docs/STATUS.md) for release checks, and [LICENSE](LICENSE)
+for the MIT license.
