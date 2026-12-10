@@ -7,7 +7,8 @@ access and namespace filtering.
 
 Forge **2026.12.6** is verified on **OpenClaw 2026.12.7**. The SDK contract,
 Gateway plugin load, provider health, and live memory search passed. Forge **2026.12.7** adds legacy import screening
-and requires HTTPS for remote embedding endpoints.
+and requires HTTPS for remote embedding endpoints. Correction **2026.12.7-1**
+screens imported metadata and sanitizes older records when tools return them.
 
 ## Install and configure
 
@@ -21,7 +22,7 @@ Build a local tarball from this checkout and install it on the Gateway host.
 npm ci --legacy-peer-deps
 npm run build
 npm pack
-openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.7.tgz
+openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.7-1.tgz
 ```
 
 Merge this example into your OpenClaw configuration. It selects Forge as the
@@ -126,7 +127,8 @@ response returns `null`. Inserts and deletes can affect traversal between pages.
 Authenticated Gateway administrators can preview a legacy import from configured
 read-only sources. Forge reports records that fail text screening as
 `unsafe-text` in previews and imports. Set `dryRun: false` to write the
-accepted records to Forge’s collection.
+accepted records to Forge’s collection. Forge removes unsafe tags and source
+references when importing records and rechecks metadata when returning stored records.
 
 ```bash
 openclaw gateway call memory-qdrant-forge.import --params '{"maxRecords":10}'

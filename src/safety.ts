@@ -18,7 +18,7 @@
  * detector is a one-file change.
  */
 
-import type { InjectionRisk, MemoryRecord } from "./schema.js";
+import { MemoryRecordSchema, type InjectionRisk, type MemoryRecord } from "./schema.js";
 
 /* -------------------------------------------------------------------------- */
 /* Secret detection                                                           */
@@ -124,14 +124,54 @@ export function shouldQuarantine(classification: InjectionClassification): boole
 }
 
 /** Recheck retrieved text; provenance and a stored low-risk label are not trust. */
-export function isSafeRecallText(text: string): boolean {
-  if (!text.trim()) return false;
+export function isSafeRecallText(text: unknown): text is string {
+  if (typeof text !== "string" || !text.trim()) return false;
   try {
     rejectSecrets(text);
     return !shouldQuarantine(classifyInjection(text));
   } catch {
     return false;
   }
+}
+
+/** Keep safe free-form metadata and validate fields that have a fixed syntax. */
+export function screenMemoryMetadata(record: Record<string, unknown>) {
+  const tags = Array.isArray(record.tags) ? record.tags.filter(isSafeRecallText).slice(0, 32) : [];
+  const sourceSessionId = isSafeRecallText(record.sourceSessionId) ? record.sourceSessionId : undefined;
+  const sourceRef = isSafeRecallText(record.sourceRef) ? record.sourceRef : undefined;
+  return {
+    tags,
+    sourceSessionId,
+    sourceRef,
+    supersedesId: MemoryRecordSchema.shape.supersedesId.safeParse(record.supersedesId).data,
+    createdAt: MemoryRecordSchema.shape.createdAt.safeParse(record.createdAt).data,
+    updatedAt: MemoryRecordSchema.shape.updatedAt.safeParse(record.updatedAt).data,
+    expiresAt: MemoryRecordSchema.shape.expiresAt.safeParse(record.expiresAt).data,
+  };
+}
+
+/** Screen older records when rendering a tool result and keep vectors in storage. */
+export function toMemoryToolRecord(record: MemoryRecord): MemoryRecord {
+  const metadata = screenMemoryMetadata(record);
+  const safeText = isSafeRecallText(record.text);
+  return {
+    ...record,
+    ...metadata,
+    createdAt: metadata.createdAt ?? "",
+    updatedAt: metadata.updatedAt ?? "",
+    deletedAt: MemoryRecordSchema.shape.deletedAt.safeParse(record.deletedAt).data,
+    contentHash: /^sha256:[a-f0-9]{64}$/i.test(record.contentHash) || isSafeRecallText(record.contentHash)
+      ? record.contentHash : "",
+    category: MemoryRecordSchema.shape.category.safeParse(record.category).data ?? "fact",
+    source: MemoryRecordSchema.shape.source.safeParse(record.source).data ?? "explicit",
+    text: safeText ? record.text : "[redacted]",
+    safety: {
+      injectionRisk: MemoryRecordSchema.shape.safety.shape.injectionRisk.safeParse(record.safety?.injectionRisk).data ?? "high",
+      redacted: Boolean(record.safety?.redacted) || !safeText,
+      reviewed: Boolean(record.safety?.reviewed),
+    },
+    embedding: [],
+  };
 }
 
 export function isRecallable(record: MemoryRecord, now = Date.now()): boolean {

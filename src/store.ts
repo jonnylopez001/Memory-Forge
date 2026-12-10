@@ -22,6 +22,7 @@ import { MemoryInputSchema, type MemoryInput, type MemoryRecord } from "./schema
 import { buildNamespace, parseNamespace, NamespaceError } from "./namespace.js";
 import {
   classifyInjection,
+  toMemoryToolRecord,
   rejectSecrets,
   shouldQuarantine,
   SecretLeakError,
@@ -304,7 +305,7 @@ export async function executeStore(
 
     return {
       ok: true,
-      record: stripEmbedding(record),
+      record: toMemoryToolRecord(record),
       deduplicated: false,
     };
   } finally {
@@ -318,14 +319,4 @@ export async function executeStore(
 
 function sha256(text: string): string {
   return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
-}
-
-/**
- * Strip the embedding before returning to the caller — vectors are large
- * and not useful in the tool response. Callers can re-fetch via getById
- * if they need them.
- */
-function stripEmbedding(record: MemoryRecord): MemoryRecord {
-  const { embedding: _embedding, ...rest } = record;
-  return { ...rest, embedding: [] };
 }

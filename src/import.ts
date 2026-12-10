@@ -34,7 +34,7 @@ import {
 } from "./namespace.js";
 import { pointToRecord } from "./vectors.js";
 import type { VectorOps } from "./vectors.js";
-import { isSafeRecallText } from "./safety.js";
+import { isSafeRecallText, screenMemoryMetadata } from "./safety.js";
 
 /** Why a record was not imported. */
 export type SkipReason =
@@ -42,6 +42,7 @@ export type SkipReason =
   | "invalid-mapping-namespace"
   | "no-text"
   | "unsafe-text"
+  | "invalid-expiration"
   | "no-embedding"
   | "duplicate";
 
@@ -243,6 +244,11 @@ export async function executeImport(
           skipped.push({ id, reason: "unsafe-text" });
           continue;
         }
+        const metadata = screenMemoryMetadata(payload);
+        if (typeof payload.expiresAt === "string" && metadata.expiresAt === undefined) {
+          skipped.push({ id, reason: "invalid-expiration" });
+          continue;
+        }
         if (dryRun) {
           imported += 1;
           continue;
@@ -277,13 +283,13 @@ export async function executeImport(
           }
           const now = new Date().toISOString();
           const record: MemoryRecord = {
+            ...metadata,
             id: randomUUID(),
             namespace: mapped.namespace,
             text,
             contentHash,
             embedding: vec,
             category: parseCategory(payload.category),
-            tags: Array.isArray(payload.tags) ? (payload.tags as string[]) : [],
             importance:
               typeof payload.importance === "number"
                 ? payload.importance
@@ -293,22 +299,8 @@ export async function executeImport(
                 ? payload.confidence
                 : 0.5,
             source: parseSource(payload.source),
-            sourceSessionId:
-              typeof payload.sourceSessionId === "string"
-                ? payload.sourceSessionId
-                : undefined,
-            sourceRef:
-              typeof payload.sourceRef === "string" ? payload.sourceRef : undefined,
-            supersedesId:
-              typeof payload.supersedesId === "string"
-                ? payload.supersedesId
-                : undefined,
-            createdAt:
-              typeof payload.createdAt === "string" ? payload.createdAt : now,
-            updatedAt:
-              typeof payload.updatedAt === "string" ? payload.updatedAt : now,
-            expiresAt:
-              typeof payload.expiresAt === "string" ? payload.expiresAt : undefined,
+            createdAt: metadata.createdAt ?? now,
+            updatedAt: metadata.updatedAt ?? now,
             safety: {
               redacted: false,
               injectionRisk: "low",

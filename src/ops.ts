@@ -33,7 +33,7 @@ import { z } from "zod";
 import type { PluginConfig } from "./config.js";
 import type { MemoryRecord } from "./schema.js";
 import { buildNamespace, parseNamespace, NamespaceError } from "./namespace.js";
-import { rejectSecrets, SecretLeakError, classifyInjection, shouldQuarantine } from "./safety.js";
+import { rejectSecrets, SecretLeakError, classifyInjection, shouldQuarantine, toMemoryToolRecord } from "./safety.js";
 import { EmbeddingError } from "./errors.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 import type { VectorOps } from "./vectors.js";
@@ -143,7 +143,8 @@ export async function executeList(
         ),
       )
       .filter((it) => it.namespace === namespace &&
-        (input.includeDeleted || it.deletedAt === undefined));
+        (input.includeDeleted || it.deletedAt === undefined))
+      .map(toMemoryToolRecord);
     return {
       ok: true,
       namespace,
@@ -269,9 +270,9 @@ export async function executeGet(
     return { ok: false, code: "not_found", message: `no record with id ${input.id}` };
   }
 
-  // Audit reads can return the raw record (including tombstones).
+  // Audit reads can return the selected record, including tombstones.
   if (!input.followAliases) {
-    return { ok: true, namespace, record: stripEmbedding(start), chain: [] };
+    return { ok: true, namespace, record: toMemoryToolRecord(start), chain: [] };
   }
 
   // Walk forward to the head. A record is the head when it is live
@@ -298,7 +299,7 @@ export async function executeGet(
   return {
     ok: true,
     namespace,
-    record: stripEmbedding(current),
+    record: toMemoryToolRecord(current),
     chain: chain.filter((id, idx) => idx === 0 || id !== chain[idx - 1]),
   };
 }
@@ -577,7 +578,7 @@ export async function executeUpdate(
 
   return {
     ok: true,
-    record: stripEmbedding(updated),
+    record: toMemoryToolRecord(updated),
     supersededId,
   };
 }
@@ -693,7 +694,7 @@ export async function executeExport(
         // defense-in-depth in case an adapter returns a foreign row or tombstone.
         if (rec.namespace !== namespace) continue;
         if (!input.includeDeleted && rec.deletedAt !== undefined) continue;
-        items.push(stripEmbedding(rec));
+        items.push(toMemoryToolRecord(rec));
       }
       // Qdrant's `next_page_offset` is `null`/`undefined` when the page
       // was short of the limit; when the page is exactly full it is
@@ -753,10 +754,6 @@ function sha256(text: string): string {
   return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
 }
 
-function stripEmbedding(record: MemoryRecord): MemoryRecord {
-  const { embedding: _embedding, ...rest } = record;
-  return { ...rest, embedding: [] };
-}
 
 // Re-export for the index wiring — quiet the "unused" lint if any.
 export { recordToPoint };
