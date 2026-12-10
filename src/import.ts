@@ -3,8 +3,7 @@
  *
  * Reads records from one or more `readOnlySources` collections,
  * applies the configured namespace-mapping policy, and stores the
- * mapped records in the owned collection through the normal
- * `executeStore` path (which handles dedup + safety checks).
+ * screened records in the owned collection using their existing vectors.
  *
  * The mapping policy has three layers, tried in order:
  *
@@ -35,12 +34,14 @@ import {
 } from "./namespace.js";
 import { pointToRecord } from "./vectors.js";
 import type { VectorOps } from "./vectors.js";
+import { isSafeRecallText } from "./safety.js";
 
 /** Why a record was not imported. */
 export type SkipReason =
   | "no-mapping"
   | "invalid-mapping-namespace"
   | "no-text"
+  | "unsafe-text"
   | "no-embedding"
   | "duplicate";
 
@@ -229,13 +230,17 @@ export async function executeImport(
         const id = String(point.id);
         const payload = (point.payload ?? {}) as Record<string, unknown>;
         const text = typeof payload.text === "string" ? payload.text : "";
-        if (!text) {
+        if (!text.trim()) {
           skipped.push({ id, reason: "no-text" });
           continue;
         }
         const mapped = mapLegacyNamespace(source, payload, deps.config);
         if ("skip" in mapped) {
           skipped.push({ id, reason: mapped.skip, detail: mapped.detail });
+          continue;
+        }
+        if (!isSafeRecallText(text)) {
+          skipped.push({ id, reason: "unsafe-text" });
           continue;
         }
         if (dryRun) {

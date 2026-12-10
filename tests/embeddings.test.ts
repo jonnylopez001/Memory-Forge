@@ -73,6 +73,32 @@ describe("OllamaEmbeddingProvider", () => {
     }).toThrow(EmbeddingError);
   });
 
+  it.each([
+    "http://ollama.example",
+    "http://192.0.2.10:11434",
+    "http://localhost.example:11434",
+    "file://localhost/ollama",
+  ])("rejects unsupported transport for %s", (baseUrl) => {
+    expect(() => new OllamaEmbeddingProvider(makeConfig({ baseUrl })))
+      .toThrow("Ollama embedding URLs must use HTTPS for non-loopback destinations");
+  });
+
+  it.each([
+    "https://ollama.example",
+    "http://localhost:11434",
+    "http://127.0.0.1:11434",
+    "http://[::1]:11434",
+  ])("accepts the configured transport and disables redirects for %s", async (baseUrl) => {
+    const provider = new OllamaEmbeddingProvider(makeConfig({ baseUrl, dimensions: 1 }), {
+      fetchImpl: makeFetchStub((url, init) => {
+        expect(url).toBe(`${baseUrl}/api/embeddings`);
+        expect(init.redirect).toBe("error");
+        return jsonResponse({ embedding: [1] });
+      }),
+    });
+    await expect(provider.embed({ input: "ordinary memory" })).resolves.toMatchObject({ vectors: [[1]] });
+  });
+
   it("reports its name, model, and dimensions", () => {
     const provider = new OllamaEmbeddingProvider(makeConfig());
     expect(provider.name).toBe("ollama");

@@ -6,7 +6,8 @@ collection. It can also search selected existing collections with read-only
 access and namespace filtering.
 
 Forge **2026.12.6** is verified on **OpenClaw 2026.12.7**. The SDK contract,
-Gateway plugin load, provider health, and live memory search passed.
+Gateway plugin load, provider health, and live memory search passed. The **2026.12.7-alpha.1** preview adds legacy import screening
+and requires HTTPS for remote embedding endpoints.
 
 ## Install and configure
 
@@ -20,7 +21,7 @@ Build a local tarball from this checkout and install it on the Gateway host.
 npm ci --legacy-peer-deps
 npm run build
 npm pack
-openclaw plugins install npm-pack:./jonnylopez001-openclaw-memory-qdrant-forge-2026.12.6.tgz
+openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.7-alpha.1.tgz
 ```
 
 Merge this example into your OpenClaw configuration. It selects Forge as the
@@ -57,7 +58,8 @@ IDs and namespaces from your installation.
 }
 ```
 
-Use HTTPS for remote Qdrant and supply the API key in the Gateway’s environment.
+Use HTTPS for remote Qdrant and Ollama endpoints. Ollama accepts HTTP on loopback.
+Supply the Qdrant API key in the Gateway’s environment.
 Forge uses the `openclaw_memory_forge_active` collection alias by default. Add
 collection names to `readOnlySources` to search existing data with matching
 namespace tags. Unscoped legacy records need an explicit import mapping before
@@ -122,8 +124,9 @@ For listing, pass `nextCursor` back as `cursor` with the same filters until the
 response returns `null`. Inserts and deletes can affect traversal between pages.
 
 Authenticated Gateway administrators can preview a legacy import from configured
-read-only sources. Set `dryRun: false` only when you’re ready to write the mapped
-records to Forge’s collection.
+read-only sources. Forge reports records that fail text screening as
+`unsafe-text` in previews and imports. Set `dryRun: false` to write the
+accepted records to Forge’s collection.
 
 ```bash
 openclaw gateway call memory-qdrant-forge.import --params '{"maxRecords":10}'

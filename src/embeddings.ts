@@ -96,6 +96,14 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
         `OllamaEmbeddingProvider cannot serve provider="${e.provider}"`,
       );
     }
+    const url = new URL(e.baseUrl);
+    const isLoopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback)) {
+      throw new EmbeddingError(
+        "constructor",
+        "Ollama embedding URLs must use HTTPS for non-loopback destinations",
+      );
+    }
     this.baseUrl = e.baseUrl.replace(/\/+$/, "");
     this.model = e.model;
     this.dimensions = e.dimensions;
@@ -200,7 +208,11 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const response = await this.fetchImpl(url, { ...init, signal: controller.signal });
+      const response = await this.fetchImpl(url, {
+        ...init,
+        redirect: "error",
+        signal: controller.signal,
+      });
       return await read(response);
     } catch (err) {
       if (controller.signal.aborted) {
