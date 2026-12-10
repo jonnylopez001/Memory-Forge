@@ -143,7 +143,7 @@ export type VectorOps = {
     vector: number[],
     options: { limit: number; minimumScore: number },
   ): Promise<Array<{ record: MemoryRecord; score: number }>>;
-  getById(namespace: string, id: string): Promise<MemoryRecord | null>;
+  getById(namespace: string, id: string, options?: { withVector?: boolean }): Promise<MemoryRecord | null>;
   /**
    * Return the record (if any) whose `supersedesId` points at `id` in
    * the given namespace. Used by chain-aware reads to walk from a
@@ -238,7 +238,7 @@ export function createVectorOps(handle: QdrantHandle): VectorOps {
       }
     },
 
-    async getById(namespace, id) {
+    async getById(namespace, id, { withVector = true } = {}) {
       try {
         // Use the dedicated retrieve API to fetch by point ID. The
         // namespace filter is then applied post-fetch so the record is
@@ -246,7 +246,7 @@ export function createVectorOps(handle: QdrantHandle): VectorOps {
         const points = await client.retrieve(collection, {
           ids: [id],
           with_payload: true,
-          with_vector: true,
+          with_vector: withVector,
         });
         const point = points[0];
         if (!point) return null;

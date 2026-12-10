@@ -6,10 +6,10 @@
  * Phase 1c: Qdrant client + Ollama embeddings + collection/alias bootstrap + memory_status.
  * Phase 2:   memory_store, memory_recall, memory_list, memory_update, memory_forget, memory_export.
  * Phase 4:   hybrid dense+BM25 ranking + MMR diversification in recall.
- * Phase 5:   opt-in automation — auto-recall (before_prompt_build) + auto-capture
- *            (message_received), gated by config + src/lifecycle.ts controls.
+ * Phase 5:   opt-in recall and capture for a bound owner-private turn.
  */
 
+import { z } from "zod";
 import { loadConfig, type PluginConfig, type ResolvedSecrets } from "./config.js";
 import {
   createQdrantClient,
@@ -18,10 +18,9 @@ import {
   type BootstrapResult,
 } from "./qdrant.js";
 import { OllamaEmbeddingProvider, type EmbeddingProvider } from "./embeddings.js";
-import { buildMemoryStatus, type MemoryStatus } from "./status.js";
+import { buildMemoryStatus, PLUGIN_VERSION, type MemoryStatus } from "./status.js";
 import { createVectorOps, type VectorOps } from "./vectors.js";
 import { executeStore } from "./store.js";
-import { executeRecall } from "./recall.js";
 import {
   executeGet,
   executeList,
@@ -30,14 +29,20 @@ import {
   executeUpdate,
 } from "./ops.js";
 import { executeImport } from "./import.js";
-import { isValidNamespace, parseNamespace, buildNamespace } from "./namespace.js";
-import { type ForgeAudience } from "./authority.js";
+import { isValidNamespace, parseNamespace, buildNamespace, canonicalizeNamespace } from "./namespace.js";
+import { authorizeOwnerNamespace, type ForgeAudience } from "./authority.js";
+import { createCaptureGate, formatRecallContext, matchesAutomationBinding,
+  resolveAutomationContext, type AutomationContext } from "./lifecycle.js";
 import { createProviderRuntime } from "./provider.js";
 import { createProviderBackend } from "./provider-backend.js";
 import { guardedEmbedding, guardedVectors } from "./guarded-io.js";
 
 const PLUGIN_ID = "memory-qdrant-forge";
-const PLUGIN_VERSION = "2026.12.5";
+const AdminImportInputSchema = z.object({
+  source: z.string().min(1).optional(),
+  maxRecords: z.number().int().min(1).max(10_000).optional(),
+  dryRun: z.boolean().default(true),
+}).strict();
 
 /* -------------------------------------------------------------------------- */
 /* Plugin API contract (subset we use)                                        */
@@ -67,21 +72,36 @@ interface PluginTool {
   execute: PluginToolExecuteFn;
 }
 
-type PluginHooks = {
-  before_prompt_build: (event: { prompt: string; messages: unknown[] }, ctx: { agentId?: string; sessionKey?: string; senderId?: string; channelId?: string; accountId?: string; requester?: { senderId?: string; channel?: string; accountId?: string } }) => Promise<{ prependContext: string } | undefined>;
-  message_received: (event: { content: string }, ctx: { agentId?: string; sessionKey?: string; senderId?: string; channelId?: string; accountId?: string; requester?: { senderId?: string; channel?: string; accountId?: string } }) => Promise<void>;
+type PromptContext = AutomationContext & {
+  channel?: string;
+  sandboxed?: boolean;
+  memoryAudience?: ForgeAudience;
+  assertMemoryAudienceCurrent?: () => void;
+  inputProvenance?: { kind: string };
 };
+
+type BeforePromptBuild = (
+  event: { currentUserMessage?: string },
+  context: PromptContext,
+) => Promise<{ prependContext: string } | undefined>;
 
 interface PluginApi {
   logger: PluginLogger;
   pluginConfig?: unknown;
-  registerMemoryCapability?: (capability: { providerRuntime: ReturnType<typeof createProviderRuntime> }) => void;
+  registerMemoryCapability?: (capability: {
+    providerRuntime: ReturnType<typeof createProviderRuntime>;
+    recallToolNames?: readonly string[];
+  }) => void;
   registerTool?: (tool: PluginTool | { contextVersion: 2; create: (context: ToolContext) => PluginTool }, opts?: { name?: string; names?: string[] }) => void;
-  /** Hook registration (OpenClaw plugin SDK). Optional — absent in bare hosts. */
-  on?: {
-    (hookName: "before_prompt_build", handler: PluginHooks["before_prompt_build"], opts?: { priority?: number }): void;
-    (hookName: "message_received", handler: PluginHooks["message_received"], opts?: { priority?: number }): void;
-  };
+  registerGatewayMethod?: (
+    method: string,
+    handler: (request: {
+      params: Record<string, unknown>;
+      assertHandlerCurrent?: () => void;
+    }) => Promise<unknown>,
+    options: { scope: "operator.admin"; profileAccess: "required" },
+  ) => void;
+  on?: (hookName: "before_prompt_build", handler: BeforePromptBuild) => void;
 }
 
 type ToolContext = {
@@ -144,19 +164,27 @@ function textErrorResult(name: string, message: string, code: string): ToolResul
 /* -------------------------------------------------------------------------- */
 
 /**
- * Fail-closed authority check for the 4 authoritative (write/read) tools.
+ * Fail-closed authority check for owner-scoped tools.
  * Mirrors the host's providerOwnerNamespaces policy: an agent may only
  * touch its own owner-private namespace, never another agent's.
  * `ownerNs` is resolved by the caller from `runtime.config.providerOwnerNamespaces`
  * so this helper stays free of module-level `runtime` references.
  */
 function assertOwnerAuthority(context: ToolContext, agentId: string | undefined, ownerNs: string | undefined): void {
-  context.assertInvocationCurrent!();
-  context.assertMemoryAudienceCurrent!();
-  const aud = context.memoryAudience as ForgeAudience | undefined;
-  if (!aud || aud.kind !== "owner-private" || aud.agentId !== agentId) throw new Error("Memory access denied");
-  if (context.sandboxed !== false) throw new Error("Memory access denied");
-  if (!ownerNs) throw new Error("Memory access denied");
+  const audience = context.memoryAudience as ForgeAudience | undefined;
+  if (
+    typeof context.assertInvocationCurrent !== "function" ||
+    typeof context.assertMemoryAudienceCurrent !== "function" ||
+    audience?.kind !== "owner-private" ||
+    audience.agentId !== agentId ||
+    context.sandboxed !== false ||
+    !ownerNs
+  ) {
+    throw new Error("Memory access denied");
+  }
+
+  context.assertInvocationCurrent();
+  context.assertMemoryAudienceCurrent();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -201,6 +229,56 @@ const plugin = {
       lastError: null,
     };
 
+    /**
+     * The owner's configured namespace, canonicalized against policy.
+     *
+     * The raw operator string (`agent=zatch:user=jonathan`) is not what the
+     * write path stores — every write rebuilds the namespace through
+     * `buildNamespace`, which applies `scoping.defaultEnvironment`
+     * (`agent=zatch:user=jonathan:environment=lab`). Comparing a request
+     * namespace against the raw operator string would reject the canonical
+     * form, so both sides are canonicalized before comparison.
+     */
+    const ownerNamespaceFor = (agentId: string | undefined): string | undefined => {
+      if (agentId == null || !Object.hasOwn(runtime.config.providerOwnerNamespaces, agentId)) return undefined;
+      const raw = runtime.config.providerOwnerNamespaces[agentId];
+      if (!raw) return undefined;
+      try {
+        return canonicalizeNamespace(raw, runtime.config);
+      } catch {
+        // Fail closed: an unusable operator namespace grants no access.
+        return undefined;
+      }
+    };
+
+    /**
+     * Reject any namespace that is not the caller's own owner namespace.
+     *
+     * `allowOmitted` is set for tools whose namespace defaults to the
+     * caller's owner namespace: omitting it is then fine, but supplying a
+     * different one is still denied.
+     */
+    const assertNamespaceAllowed = (
+      params: Record<string, unknown>,
+      ownerNs: string | undefined,
+      allowOmitted = false,
+    ): void => {
+      if (!ownerNs) throw new Error("Memory access denied");
+      const raw = params.namespace;
+      if (raw === undefined) {
+        if (allowOmitted) return;
+        throw new Error("Memory access denied");
+      }
+      if (typeof raw !== "string") throw new Error("Memory access denied");
+      let canonical: string;
+      try {
+        canonical = canonicalizeNamespace(raw, runtime.config);
+      } catch {
+        throw new Error("Memory access denied");
+      }
+      if (canonical !== ownerNs) throw new Error("Memory access denied");
+    };
+
     const providerRuntime = createProviderRuntime(
       createProviderBackend(config, embedding, vectors, qdrant),
       config.providerOwnerNamespaces,
@@ -209,10 +287,41 @@ const plugin = {
     if (typeof api.registerMemoryCapability === "function") {
       api.registerMemoryCapability({
         providerRuntime,
+        recallToolNames: ["forge_memory_recall"],
       });
     } else {
       log.warn?.("host memory capability API unavailable; provider runtime not registered");
     }
+
+    registerAutomation(api, runtime, providerRuntime, ownerNamespaceFor);
+
+    api.registerGatewayMethod?.(
+      "memory-qdrant-forge.import",
+      async ({ params, assertHandlerCurrent }) => {
+        if (!assertHandlerCurrent) {
+          return { ok: false, code: "access_denied", message: "Import authorization unavailable" };
+        }
+        assertHandlerCurrent();
+
+        const input = AdminImportInputSchema.safeParse(params);
+        if (!input.success) {
+          return { ok: false, code: "invalid_input", message: input.error.message };
+        }
+        const source = input.data.source ?? config.readOnlySources[0];
+        if (!source || !config.readOnlySources.includes(source)) {
+          return { ok: false, code: "invalid_input", message: "Select a configured read-only source" };
+        }
+        const result = await executeImport({ ...input.data, source }, {
+          config,
+          qdrantClient: qdrant.raw,
+          vectors,
+          assertCurrent: assertHandlerCurrent,
+        });
+        assertHandlerCurrent();
+        return result;
+      },
+      { scope: "operator.admin", profileAccess: "required" },
+    );
 
     // Background bootstrap. Best-effort — failures are surfaced via
     // memory_status rather than blocking plugin startup.
@@ -272,8 +381,7 @@ const plugin = {
         contextVersion: 2,
         create: (context) => {
           const agentId = context.agentId;
-          const ownerNs =
-            agentId == null ? undefined : runtime.config.providerOwnerNamespaces[agentId];
+          const ownerNs = ownerNamespaceFor(agentId);
           return {
             label: "Memory Store",
             name: "forge_memory_store",
@@ -288,7 +396,7 @@ const plugin = {
                 namespace: {
                   type: "string",
                   description:
-                    "Scoped namespace string, e.g. agent=main:user=jonathan:project=nervehub-v3",
+                    "Use the configured owner namespace, e.g. agent=main:user=jonathan. Its canonical form with the configured environment is also accepted.",
                 },
                 text: { type: "string", description: "The memory text" },
                 category: {
@@ -308,9 +416,11 @@ const plugin = {
             },
             execute: async (_id, params) => {
               const p = params as Record<string, unknown>;
+              let writeDispatched = false;
               try {
-                assertOwnerAuthority(context, agentId, ownerNs);
-                if (p.namespace !== ownerNs) throw new Error("Memory access denied");
+                const assertCurrent = () => assertOwnerAuthority(context, agentId, ownerNs);
+                assertCurrent();
+                assertNamespaceAllowed(p, ownerNs);
                 if (
                   p.sourceSessionId !== undefined &&
                   p.sourceSessionId !== context.sessionKey
@@ -321,13 +431,16 @@ const plugin = {
                   { ...p, source: "explicit", sourceSessionId: context.sessionKey },
                   {
                     config: runtime.config,
-                    embedding: runtime.embedding,
-                    vectors: runtime.vectors,
+                    embedding: guardedEmbedding(runtime.embedding, assertCurrent),
+                    vectors: guardedVectors(runtime.vectors, ownerNs!, assertCurrent, () => {
+                      writeDispatched = true;
+                    }),
                   },
                 );
-                context.assertMemoryAudienceCurrent!();
+                assertCurrent();
                 if (!out.ok) {
-                  return textErrorResult("forge_memory_store", out.message, out.code);
+                  const code = writeDispatched && out.code === "persist_failed" ? "outcome_unknown" : out.code;
+                  return textErrorResult("forge_memory_store", out.message, code);
                 }
                 return jsonResult(out);
               } catch (err) {
@@ -335,7 +448,7 @@ const plugin = {
                 return textErrorResult(
                   "forge_memory_store",
                   err instanceof Error ? err.message : String(err),
-                  "internal",
+                  writeDispatched ? "outcome_unknown" : "internal",
                 );
               }
             },
@@ -351,8 +464,7 @@ const plugin = {
         contextVersion: 2,
         create: (context) => {
           const agentId = context.agentId;
-          const ownerNs =
-            agentId == null ? undefined : runtime.config.providerOwnerNamespaces[agentId];
+          const ownerNs = ownerNamespaceFor(agentId);
           return {
             label: "Memory Recall",
             name: "forge_memory_recall",
@@ -360,9 +472,9 @@ const plugin = {
               "Search screened Forge-owned records in the specified namespace.",
             parameters: {
               type: "object",
-              required: ["namespace", "query"],
+              required: ["query"],
               properties: {
-                namespace: { type: "string" },
+                namespace: { type: "string", description: "Defaults to the current agent’s owner namespace." },
                 query: { type: "string" },
                 candidateLimit: { type: "integer", minimum: 1, maximum: 100 },
                 resultLimit: { type: "integer", minimum: 1, maximum: 50 },
@@ -375,7 +487,7 @@ const plugin = {
               const p = params as Record<string, unknown>;
               try {
                 assertOwnerAuthority(context, agentId, ownerNs);
-                if (p.namespace !== ownerNs) throw new Error("Memory access denied");
+                assertNamespaceAllowed(p, ownerNs, true);
                 const provider = await providerRuntime.open({
                   agentId: agentId!,
                   context: {
@@ -384,16 +496,15 @@ const plugin = {
                       sandboxed: context.sandboxed ?? false,
                       audience: context.memoryAudience as ForgeAudience | undefined,
                     },
-                    assertCurrent: context.assertInvocationCurrent!,
+                    assertCurrent: () => assertOwnerAuthority(context, agentId, ownerNs),
                   },
                 });
                 const result = await provider.provider.search({
                   query: p.query as string,
                   maxResults: (p.resultLimit as number | undefined) ?? 5,
-                  minScore: (p.minimumScore as number | undefined) ?? 0,
-                });
-                context.assertInvocationCurrent!();
-                context.assertMemoryAudienceCurrent!();
+                  minScore: (p.minimumScore as number | undefined) ?? runtime.config.retrieval.minimumScore,
+                }).finally(() => provider.provider.close());
+                assertOwnerAuthority(context, agentId, ownerNs);
                 return jsonResult({
                   hits: (result.hits ?? []).map((h) => ({
                     excerpt: h.excerpt,
@@ -419,56 +530,65 @@ const plugin = {
     api.registerTool(
       {
         contextVersion: 2,
-        create: () => ({
-          label: "Memory List",
-          name: "forge_memory_list",
-          description:
-            "Paginated, scoped listing of memory records. Filter by category and/or tag. " +
-            "Soft-deleted records are excluded by default. Pass nextCursor as cursor " +
-            "to continue with the same filters; nextCursor=null ends the listing.",
-          parameters: {
-            type: "object",
-            required: ["namespace"],
-            properties: {
-              namespace: { type: "string" },
-              category: {
-                type: "string",
-                enum: ["fact", "preference", "decision", "project", "episode", "runbook"],
+        create: (context) => {
+          const agentId = context.agentId;
+          const ownerNs = ownerNamespaceFor(agentId);
+          return {
+            label: "Memory List",
+            name: "forge_memory_list",
+            description:
+              "Paginated, scoped listing of memory records. Filter by category and/or tag. " +
+              "Soft-deleted records are excluded by default. Pass nextCursor as cursor " +
+              "to continue with the same filters; nextCursor=null ends the listing.",
+            parameters: {
+              type: "object",
+              required: ["namespace"],
+              properties: {
+                namespace: { type: "string" },
+                category: {
+                  type: "string",
+                  enum: ["fact", "preference", "decision", "project", "episode", "runbook"],
+                },
+                tag: { type: "string" },
+                limit: { type: "integer", minimum: 1, maximum: 100 },
+                cursor: {
+                  anyOf: [
+                    { type: "string", format: "uuid" },
+                    { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+                  ],
+                  description: "Point-ID cursor returned as nextCursor, not a row offset. Omit for the first page.",
+                },
+                includeDeleted: { type: "boolean" },
               },
-              tag: { type: "string" },
-              limit: { type: "integer", minimum: 1, maximum: 100 },
-              cursor: {
-                anyOf: [
-                  { type: "string", format: "uuid" },
-                  { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-                ],
-                description: "Point-ID cursor returned as nextCursor, not a row offset. Omit for the first page.",
-              },
-              includeDeleted: { type: "boolean" },
+              additionalProperties: false,
             },
-            additionalProperties: false,
-          },
-          execute: async (_id, params) => {
-            try {
-              const out = await executeList(params, {
-                config: runtime.config,
-                qdrantClient: runtime.qdrant.raw,
-                ownedCollection: runtime.qdrant.targetCollection,
-              });
-              if (!out.ok) {
-                return textErrorResult("forge_memory_list", out.message, out.code);
+            execute: async (_id, params) => {
+              try {
+                const assertCurrent = () => assertOwnerAuthority(context, agentId, ownerNs);
+                assertCurrent();
+                assertNamespaceAllowed(params as Record<string, unknown>, ownerNs);
+                const out = await executeList(params, {
+                  config: runtime.config,
+                  qdrantClient: runtime.qdrant.raw,
+                  ownedCollection: runtime.qdrant.targetCollection,
+                  assertCurrent,
+                });
+                assertCurrent();
+                if (!out.ok) {
+                  return textErrorResult("forge_memory_list", out.message, out.code);
+                }
+                return jsonResult(out);
+              } catch (err) {
+                recordRuntimeError(runtime, err);
+                return textErrorResult(
+                  "forge_memory_list",
+                  err instanceof Error ? err.message : String(err),
+                  "internal",
+                );
               }
-              return jsonResult(out);
-            } catch (err) {
-              recordRuntimeError(runtime, err);
-              return textErrorResult(
-                "forge_memory_list",
-                err instanceof Error ? err.message : String(err),
-                "internal",
-              );
-            }
-          },
-        }),
+            },
+          };
+        },
       },
       { name: "forge_memory_list" },
     );
@@ -479,8 +599,7 @@ const plugin = {
         contextVersion: 2,
         create: (context) => {
           const agentId = context.agentId;
-          const ownerNs =
-            agentId == null ? undefined : runtime.config.providerOwnerNamespaces[agentId];
+          const ownerNs = ownerNamespaceFor(agentId);
           return {
             label: "Memory Get",
             name: "forge_memory_get",
@@ -500,12 +619,12 @@ const plugin = {
               const p = params as Record<string, unknown>;
               try {
                 assertOwnerAuthority(context, agentId, ownerNs);
-                if (p.namespace !== ownerNs) throw new Error("Memory access denied");
+                assertNamespaceAllowed(p, ownerNs);
                 const out = await executeGet(params, {
                   config: runtime.config,
                   vectors: runtime.vectors,
                 });
-                context.assertMemoryAudienceCurrent!();
+                assertOwnerAuthority(context, agentId, ownerNs);
                 if (!out.ok) {
                   return textErrorResult("forge_memory_get", out.message, out.code);
                 }
@@ -531,8 +650,7 @@ const plugin = {
         contextVersion: 2,
         create: (context) => {
           const agentId = context.agentId;
-          const ownerNs =
-            agentId == null ? undefined : runtime.config.providerOwnerNamespaces[agentId];
+          const ownerNs = ownerNamespaceFor(agentId);
           return {
             label: "Memory Forget",
             name: "forge_memory_forget",
@@ -551,16 +669,20 @@ const plugin = {
             },
             execute: async (_id, params) => {
               const p = params as Record<string, unknown>;
+              let writeDispatched = false;
               try {
-                assertOwnerAuthority(context, agentId, ownerNs);
-                if (p.namespace !== ownerNs) throw new Error("Memory access denied");
+                const assertCurrent = () => assertOwnerAuthority(context, agentId, ownerNs);
+                assertCurrent();
+                assertNamespaceAllowed(p, ownerNs);
                 const out = await executeForget(params, {
                   config: runtime.config,
-                  vectors: runtime.vectors,
+                  vectors: guardedVectors(runtime.vectors, ownerNs!, assertCurrent, () => {
+                    writeDispatched = true;
+                  }),
                 });
-                context.assertMemoryAudienceCurrent!();
+                assertCurrent();
                 if (!out.ok) {
-                  return textErrorResult("forge_memory_forget", out.message, "outcome_unknown");
+                  return textErrorResult("forge_memory_forget", out.message, writeDispatched ? "outcome_unknown" : out.code);
                 }
                 return jsonResult(out);
               } catch (err) {
@@ -568,7 +690,7 @@ const plugin = {
                 return textErrorResult(
                   "forge_memory_forget",
                   err instanceof Error ? err.message : String(err),
-                  "outcome_unknown",
+                  writeDispatched ? "outcome_unknown" : "internal",
                 );
               }
             },
@@ -582,51 +704,62 @@ const plugin = {
     api.registerTool(
       {
         contextVersion: 2,
-        create: () => ({
-          label: "Memory Update",
-          name: "forge_memory_update",
-          description:
-            "Update an existing record by ID. If text changes, the embedding is recomputed. " +
-            "Set supersede=true to create a new record that points back at the old one.",
-          parameters: {
-            type: "object",
-            required: ["namespace", "id"],
-            properties: {
-              namespace: { type: "string" },
-              id: { type: "string" },
-              text: { type: "string" },
-              importance: { type: "number", minimum: 0, maximum: 1 },
-              confidence: { type: "number", minimum: 0, maximum: 1 },
-              tags: { type: "array", items: { type: "string" } },
-              category: {
-                type: "string",
-                enum: ["fact", "preference", "decision", "project", "episode", "runbook"],
+        create: (context) => {
+          const agentId = context.agentId;
+          const ownerNs = ownerNamespaceFor(agentId);
+          return {
+            label: "Memory Update",
+            name: "forge_memory_update",
+            description:
+              "Update an existing record by ID. If text changes, the embedding is recomputed. " +
+              "Set supersede=true to create a new record that points back at the old one.",
+            parameters: {
+              type: "object",
+              required: ["namespace", "id"],
+              properties: {
+                namespace: { type: "string" },
+                id: { type: "string" },
+                text: { type: "string" },
+                importance: { type: "number", minimum: 0, maximum: 1 },
+                confidence: { type: "number", minimum: 0, maximum: 1 },
+                tags: { type: "array", items: { type: "string" } },
+                category: {
+                  type: "string",
+                  enum: ["fact", "preference", "decision", "project", "episode", "runbook"],
+                },
+                supersede: { type: "boolean" },
               },
-              supersede: { type: "boolean" },
+              additionalProperties: false,
             },
-            additionalProperties: false,
-          },
-          execute: async (_id, params) => {
-            try {
-              const out = await executeUpdate(params, {
-                config: runtime.config,
-                vectors: runtime.vectors,
-                embedding: runtime.embedding,
-              });
-              if (!out.ok) {
-                return textErrorResult("forge_memory_update", out.message, out.code);
+            execute: async (_id, params) => {
+              let writeDispatched = false;
+              try {
+                const assertCurrent = () => assertOwnerAuthority(context, agentId, ownerNs);
+                assertCurrent();
+                assertNamespaceAllowed(params as Record<string, unknown>, ownerNs);
+                const out = await executeUpdate(params, {
+                  config: runtime.config,
+                  vectors: guardedVectors(runtime.vectors, ownerNs!, assertCurrent, () => {
+                    writeDispatched = true;
+                  }),
+                  embedding: guardedEmbedding(runtime.embedding, assertCurrent),
+                });
+                assertCurrent();
+                if (!out.ok) {
+                  return textErrorResult("forge_memory_update", out.message, out.code);
+                }
+                return jsonResult(out);
+              } catch (err) {
+                recordRuntimeError(runtime, err);
+                return textErrorResult(
+                  "forge_memory_update",
+                  err instanceof Error ? err.message : String(err),
+                  writeDispatched ? "outcome_unknown" : "internal",
+                );
               }
-              return jsonResult(out);
-            } catch (err) {
-              recordRuntimeError(runtime, err);
-              return textErrorResult(
-                "forge_memory_update",
-                err instanceof Error ? err.message : String(err),
-                "internal",
-              );
-            }
-          },
-        }),
+            },
+          };
+        },
       },
       { name: "forge_memory_update" },
     );
@@ -635,102 +768,167 @@ const plugin = {
     api.registerTool(
       {
         contextVersion: 2,
-        create: () => ({
-          label: "Memory Export",
-          name: "forge_memory_export",
-          description:
-            "Namespace-scoped export. Vectors are excluded by default for portability. " +
-            "Use this for backups, drift checks, or feeding an external eval harness.",
-          parameters: {
-            type: "object",
-            required: ["namespace"],
-            properties: {
-              namespace: { type: "string" },
-              includeDeleted: { type: "boolean" },
-              limit: { type: "integer", minimum: 1, maximum: 1000 },
+        create: (context) => {
+          const agentId = context.agentId;
+          const ownerNs = ownerNamespaceFor(agentId);
+          return {
+            label: "Memory Export",
+            name: "forge_memory_export",
+            description:
+              "Namespace-scoped export. Vectors are excluded by default for portability. " +
+              "Set pageSize and maxPages to bound the response. Pass nextCursor as cursor to continue.",
+            parameters: {
+              type: "object",
+              required: ["namespace"],
+              properties: {
+                namespace: { type: "string" },
+                includeDeleted: { type: "boolean" },
+                pageSize: { type: "integer", minimum: 1, maximum: 1000 },
+                maxPages: { type: "integer", minimum: 1, maximum: 1000 },
+                cursor: {
+                  anyOf: [
+                    { type: "string", format: "uuid" },
+                    { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+                  ],
+                },
+              },
+              additionalProperties: false,
             },
-            additionalProperties: false,
-          },
-          execute: async (_id, params) => {
-            try {
-              const out = await executeExport(params, {
-                config: runtime.config,
-                qdrantClient: runtime.qdrant.raw,
-                ownedCollection: runtime.qdrant.targetCollection,
-              });
-              if (!out.ok) {
-                return textErrorResult("forge_memory_export", out.message, out.code);
+            execute: async (_id, params) => {
+              try {
+                const assertCurrent = () => assertOwnerAuthority(context, agentId, ownerNs);
+                assertCurrent();
+                assertNamespaceAllowed(params as Record<string, unknown>, ownerNs);
+                const out = await executeExport(params, {
+                  config: runtime.config,
+                  qdrantClient: runtime.qdrant.raw,
+                  ownedCollection: runtime.qdrant.targetCollection,
+                  assertCurrent,
+                });
+                assertCurrent();
+                if (!out.ok) {
+                  return textErrorResult("forge_memory_export", out.message, out.code);
+                }
+                return jsonResult(out);
+              } catch (err) {
+                recordRuntimeError(runtime, err);
+                return textErrorResult(
+                  "forge_memory_export",
+                  err instanceof Error ? err.message : String(err),
+                  "internal",
+                );
               }
-              return jsonResult(out);
-            } catch (err) {
-              recordRuntimeError(runtime, err);
-              return textErrorResult(
-                "forge_memory_export",
-                err instanceof Error ? err.message : String(err),
-                "internal",
-              );
-            }
-          },
-        }),
+            },
+          };
+        },
       },
       { name: "forge_memory_export" },
     );
 
-    // --- Memory Import ---
-    api.registerTool(
-      {
-        contextVersion: 2,
-        create: () => ({
-          label: "Memory Import",
-          name: "forge_memory_import",
-          description:
-            "Import legacy records from a configured readOnlySource collection " +
-            "into the owned Forge collection. Applies the namespace-mapping " +
-            "policy (explicit mappings first, then payload namespace, then the " +
-            "unscoped fallback). Records that cannot be mapped are skipped, not " +
-            "stored. Pass dryRun=true to preview without writing.",
-          parameters: {
-            type: "object",
-            properties: {
-              source: {
-                type: "string",
-                description: "Source collection name. Defaults to the first readOnlySource.",
-              },
-              maxRecords: { type: "integer", minimum: 1, maximum: 10_000 },
-              dryRun: { type: "boolean" },
-            },
-            additionalProperties: false,
-          },
-          execute: async (_id, params) => {
-            try {
-              const out = await executeImport(params, {
-                config: runtime.config,
-                qdrantClient: runtime.qdrant.raw,
-                vectors: runtime.vectors,
-              });
-              if (!out.ok) {
-                return textErrorResult("forge_memory_import", out.message, out.code);
-              }
-              return jsonResult(out);
-            } catch (err) {
-              recordRuntimeError(runtime, err);
-              return textErrorResult(
-                "forge_memory_import",
-                err instanceof Error ? err.message : String(err),
-                "internal",
-              );
-            }
-          },
-        }),
-      },
-      { name: "forge_memory_import" },
-    );
-
     log.info?.(
-      `${PLUGIN_ID} registered 9 tools; all tools available with namespace parameter`,
+      `${PLUGIN_ID} registered 8 agent tools`,
     );
   },
 };
+
+function registerAutomation(
+  api: PluginApi,
+  runtime: PluginRuntime,
+  providerRuntime: ReturnType<typeof createProviderRuntime>,
+  ownerNamespaceFor: (agentId: string) => string | undefined,
+): void {
+  const { config } = runtime;
+  const { automation } = config;
+  const { binding, namespace: configuredNamespace } = automation;
+  if ((!automation.autoRecall && !automation.autoCapture) || !binding || !configuredNamespace) return;
+
+  let namespace: string;
+  try {
+    namespace = canonicalizeNamespace(configuredNamespace, config);
+  } catch {
+    return;
+  }
+
+  const captureGate = createCaptureGate({
+    minChars: automation.captureMinChars,
+    maxChars: automation.captureMaxChars,
+    maxPerHour: automation.maxCapturesPerHour,
+  });
+
+  api.on?.("before_prompt_build", async (event, context) => {
+    const { agentId, memoryAudience } = context;
+    const query = event.currentUserMessage?.trim();
+    const route = resolveAutomationContext({
+      ...context,
+      channelId: context.channel ?? context.requester?.channel ?? context.channelId,
+    });
+    if (!agentId || !query || context.inputProvenance?.kind !== "external_user" ||
+        !matchesAutomationBinding(binding, agentId, route)) return;
+
+    let guard: () => void;
+    try {
+      const ownerNamespace = ownerNamespaceFor(agentId);
+      guard = authorizeOwnerNamespace(
+        agentId, memoryAudience, namespace, { [agentId]: ownerNamespace ? [ownerNamespace] : [] },
+        context.assertMemoryAudienceCurrent, context.sandboxed,
+      );
+    } catch {
+      return;
+    }
+
+    let prependContext = "";
+    if (automation.autoRecall) {
+      try {
+        const { provider } = await providerRuntime.open({
+          agentId,
+          context: {
+            authority: { kind: "session", audience: memoryAudience, sandboxed: false },
+            assertCurrent: guard,
+          },
+        });
+        const result = await provider.search({ query: query.slice(0, 2000) })
+          .finally(() => provider.close());
+        prependContext = formatRecallContext(result.hits.map((hit) => ({
+          source: "forge",
+          collection: runtime.qdrant.targetCollection,
+          score: hit.score,
+          record: { id: hit.reference.id, text: hit.excerpt },
+        })));
+      } catch (err) {
+        recordRuntimeError(runtime, err);
+      }
+    }
+
+    if (automation.autoCapture && captureGate(query).ok) {
+      try {
+        guard();
+        const result = await executeStore({
+          namespace,
+          text: query,
+          category: "episode",
+          importance: 0.2,
+          confidence: 0.5,
+          source: "auto-capture",
+          sourceSessionId: route.sessionKey,
+        }, {
+          config,
+          embedding: guardedEmbedding(runtime.embedding, guard),
+          vectors: guardedVectors(runtime.vectors, namespace, guard),
+        });
+        if (!result.ok) recordRuntimeError(runtime, result.message);
+      } catch (err) {
+        recordRuntimeError(runtime, err);
+      }
+    }
+
+    try {
+      guard();
+      return prependContext ? { prependContext } : undefined;
+    } catch {
+      return;
+    }
+  });
+}
 
 /* -------------------------------------------------------------------------- */
 /* Background bootstrap                                                       */

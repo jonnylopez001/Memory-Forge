@@ -63,6 +63,7 @@ export type ImportDeps = {
   config: PluginConfig;
   qdrantClient: QdrantClient;
   vectors: VectorOps;
+  assertCurrent?: () => void;
 };
 
 export type ImportInput = {
@@ -215,6 +216,7 @@ export async function executeImport(
     // exactly; coercing it to Number would lose precision for 64-bit IDs.
     let cursor: string | number | bigint | undefined;
     while (scanned < maxRecords) {
+      deps.assertCurrent?.();
       const page = await deps.qdrantClient.scroll(source, {
         limit: 100,
         offset: cursor as never,
@@ -240,6 +242,7 @@ export async function executeImport(
           imported += 1;
           continue;
         }
+        deps.assertCurrent?.();
         try {
           const contentHash = `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
           const existing = await deps.vectors.findByContentHash(mapped.namespace, contentHash);
@@ -249,6 +252,7 @@ export async function executeImport(
           }
           // Re-fetch with vector so the record is importable. Some
           // legacy collections strip vectors on the scroll call.
+          deps.assertCurrent?.();
           const full = await deps.qdrantClient.retrieve(source, {
             // Preserve Qdrant's native point-ID type. Legacy numeric IDs can
             // be bigint at runtime; stringifying them makes retrieve miss.
@@ -306,9 +310,11 @@ export async function executeImport(
               reviewed: false,
             },
           };
+          deps.assertCurrent?.();
           await deps.vectors.upsert(record);
           imported += 1;
         } catch (err) {
+          deps.assertCurrent?.();
           skipped.push({
             id,
             reason: "import_failed" as SkipReason,

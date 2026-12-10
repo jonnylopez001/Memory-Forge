@@ -1,6 +1,6 @@
 {
   "name": "@jonnylopez001/openclaw-memory-qdrant-forge",
-  "version": "2026.12.5",
+  "version": "2026.12.6",
   "description": "Independent OpenClaw memory plugin backed by Qdrant + Ollama. Reads from selected memory-core collections, writes to a plugin-owned collection.",
   "type": "module",
   "main": "./dist/index.js",
@@ -35,7 +35,7 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.3"
+    "openclaw": ">=2026.12.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
@@ -62,14 +62,14 @@
       "./dist/index.js"
     ],
     "compat": {
-      "pluginApi": ">=2026.12.3"
+      "pluginApi": ">=2026.12.1"
     },
     "install": {
-      "minHostVersion": ">=2026.12.3"
+      "minHostVersion": ">=2026.12.1"
     },
     "build": {
-      "openclawVersion": "2026.12.5",
-      "pluginSdkVersion": "2026.12.5"
+      "openclawVersion": "2026.12.7",
+      "pluginSdkVersion": "2026.12.7"
     }
   },
   "overrides": {

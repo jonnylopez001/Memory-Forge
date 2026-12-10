@@ -1,11 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 import { OllamaEmbeddingProvider } from "../src/embeddings.js";
 import { EmbeddingError } from "../src/errors.js";
-import type { PluginConfig } from "../src/config.js";
+import { PluginConfigSchema, type PluginConfig } from "../src/config.js";
 
 function makeConfig(overrides: Partial<PluginConfig["embedding"]> = {}): PluginConfig {
-  return {
+  return PluginConfigSchema.parse({
     qdrant: {
       url: "http://10.0.0.223:30413",
       apiKeyEnv: "QDRANT_API_KEY",
@@ -28,7 +28,7 @@ function makeConfig(overrides: Partial<PluginConfig["embedding"]> = {}): PluginC
       maxInjectedChars: 1200,
     },
     automation: { autoRecall: false, autoCapture: false },
-  };
+  });
 }
 
 type FetchResponse = {
@@ -112,6 +112,47 @@ describe("OllamaEmbeddingProvider", () => {
     expect(result.vectors).toHaveLength(3);
     for (const v of result.vectors) {
       expect(v).toHaveLength(4096);
+    }
+  });
+
+  it("lets the default embedding request run beyond Qdrant's timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const config = makeConfig({ dimensions: 1 });
+      const provider = new OllamaEmbeddingProvider(config, {
+        fetchImpl: (_url, init) => new Promise((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          setTimeout(() => resolve(new Response(JSON.stringify({ embedding: [1] }))), 6000);
+        }),
+      });
+      expect(config.qdrant.timeoutMs).toBe(5000);
+      expect(config.embedding.timeoutMs).toBe(15_000);
+      const result = provider.embed({ input: "cold start" });
+      await vi.advanceTimersByTimeAsync(6000);
+      await expect(result).resolves.toMatchObject({ vectors: [[1]] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies the configured embedding timeout while reading the response body", async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new OllamaEmbeddingProvider(makeConfig({ timeoutMs: 7000 }), {
+        fetchImpl: async (_url, init) => {
+          const response = new Response();
+          vi.spyOn(response, "json").mockImplementation(() => new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          }));
+          return response;
+        },
+      });
+      const result = expect(provider.embed({ input: "slow response" }))
+        .rejects.toThrow("timeout after 7000ms");
+      await vi.advanceTimersByTimeAsync(7000);
+      await result;
+    } finally {
+      vi.useRealTimers();
     }
   });
 

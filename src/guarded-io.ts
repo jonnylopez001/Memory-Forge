@@ -9,7 +9,12 @@ export function guardedVectors(vectors: VectorOps, namespace: string, guard: () 
     async softDelete(ns, id, at) { check(ns); onWriteDispatch(); await vectors.softDelete(ns, id, at); },
     async findByContentHash(ns, hash) { check(ns); const result = await vectors.findByContentHash(ns, hash); guard(); return result; },
     async searchByVector(ns, vector, options) { check(ns); const result = await vectors.searchByVector(ns, vector, options); guard(); return result; },
-    async getById(ns, id) { check(ns); const result = await vectors.getById(ns, id); guard(); return result; },
+    async getById(...args) {
+      check(args[0]);
+      const result = await vectors.getById(...args);
+      guard();
+      return result;
+    },
     async findBySupersedesId(ns, id) { check(ns); const result = await vectors.findBySupersedesId(ns, id); guard(); return result; },
   };
 }

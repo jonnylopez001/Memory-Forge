@@ -70,7 +70,7 @@ export type OllamaFetch = typeof fetch;
 export type OllamaOptions = {
   /** Inject a fetch impl (tests). */
   fetchImpl?: OllamaFetch;
-  /** Per-request timeout, in ms. Defaults to the Qdrant-side timeout. */
+  /** Per-request timeout, in ms. Defaults to the configured embedding timeout. */
   timeoutMs?: number;
 };
 
@@ -100,7 +100,7 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
     this.model = e.model;
     this.dimensions = e.dimensions;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-    this.timeoutMs = options.timeoutMs ?? config.qdrant.timeoutMs;
+    this.timeoutMs = options.timeoutMs ?? e.timeoutMs;
   }
 
   async embed(req: EmbeddingRequest): Promise<EmbeddingResponse> {
@@ -127,9 +127,11 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
     try {
       // Tags endpoint is the cheapest liveness probe; works even when no
       // model is downloaded yet.
-      const res = await this.fetchWithTimeout(`${this.baseUrl}/api/tags`, {
-        method: "GET",
-      });
+      const res = await this.fetchWithTimeout(
+        `${this.baseUrl}/api/tags`,
+        { method: "GET" },
+        async (response) => ({ ok: response.ok, status: response.status }),
+      );
       if (!res.ok) {
         return {
           ok: false,
@@ -162,19 +164,24 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
     if (text.trim().length === 0) {
       throw new EmbeddingError("embed", "empty input");
     }
-    const res = await this.fetchWithTimeout(`${this.baseUrl}/api/embeddings`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, prompt: text }),
-    });
-    if (!res.ok) {
-      const body = await safeText(res);
-      throw new EmbeddingError(
-        "embed",
-        `HTTP ${res.status} from Ollama: ${body.slice(0, 200)}`,
-      );
-    }
-    const payload = (await res.json()) as { embedding?: unknown };
+    const payload = await this.fetchWithTimeout(
+      `${this.baseUrl}/api/embeddings`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model, prompt: text }),
+      },
+      async (response) => {
+        if (!response.ok) {
+          const body = await safeText(response);
+          throw new EmbeddingError(
+            "embed",
+            `HTTP ${response.status} from Ollama: ${body.slice(0, 200)}`,
+          );
+        }
+        return (await response.json()) as { embedding?: unknown };
+      },
+    );
     const vec = normalizeVector(payload.embedding);
     if (vec.length !== this.dimensions) {
       throw new EmbeddingError(
@@ -185,21 +192,24 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
     return vec;
   }
 
-  private async fetchWithTimeout(
+  private async fetchWithTimeout<T>(
     url: string,
     init: RequestInit,
-  ): Promise<Response> {
+    read: (response: Response) => Promise<T>,
+  ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+      const response = await this.fetchImpl(url, { ...init, signal: controller.signal });
+      return await read(response);
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+      if (controller.signal.aborted) {
         throw new EmbeddingError(
           "fetch",
           `timeout after ${this.timeoutMs}ms (${url})`,
         );
       }
+      if (err instanceof EmbeddingError) throw err;
       throw new EmbeddingError(
         "fetch",
         err instanceof Error ? err.message : String(err),

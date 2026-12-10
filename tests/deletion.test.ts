@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createVectorOps, pointToRecord, recordToPoint } from "../src/vectors.js";
-import { executeExport, executeForget, executeList } from "../src/ops.js";
+import { executeExport, executeForget, executeGet, executeList } from "../src/ops.js";
 import type { QdrantHandle } from "../src/qdrant.js";
 import type { PluginConfig } from "../src/config.js";
 
@@ -93,6 +93,28 @@ describe("soft-delete lifecycle", () => {
     expect(exported.ok && exported.items.length).toBe(1);
     expectLiveFilter(raw.count.mock.calls[0][1].filter);
     expectLiveFilter(raw.scroll.mock.calls[0][1].filter);
+  });
+
+  it("does not request or expose vectors when listing or reading a record", async () => {
+    const { raw, vectors, deps } = setup();
+    expect(await executeList({ namespace }, deps)).toMatchObject({
+      ok: true, items: [{ id, text: "fixture", embedding: [] }],
+    });
+    expect(raw.scroll).toHaveBeenCalledWith("fixture", expect.objectContaining({
+      with_vector: false,
+    }));
+
+    expect(await executeGet({ namespace, id, followAliases: false }, { config, vectors }))
+      .toMatchObject({ ok: true, record: { id, text: "fixture", embedding: [] } });
+    expect(raw.retrieve).toHaveBeenLastCalledWith("fixture", expect.objectContaining({
+      ids: [id], with_vector: false,
+    }));
+
+    const stored = await vectors.getById(namespace, id);
+    expect(stored?.embedding).toEqual(live.vector);
+    expect(raw.retrieve).toHaveBeenLastCalledWith("fixture", expect.objectContaining({
+      ids: [id], with_vector: true,
+    }));
   });
 
   it("does not expose tombstones even if an adapter returns one", async () => {

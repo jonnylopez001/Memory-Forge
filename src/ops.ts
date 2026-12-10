@@ -84,6 +84,7 @@ export type ListDeps = {
   config: PluginConfig;
   qdrantClient: QdrantClient;
   ownedCollection: string;
+  assertCurrent?: () => void;
 };
 
 export async function executeList(
@@ -117,16 +118,18 @@ export async function executeList(
 
   const filter = buildListFilter(namespace, input);
   try {
+    deps.assertCurrent?.();
     const count = await deps.qdrantClient.count(deps.ownedCollection, {
       filter,
       exact: true,
     });
+    deps.assertCurrent?.();
     const scroll = await deps.qdrantClient.scroll(deps.ownedCollection, {
       filter,
       limit: input.limit,
       offset: input.cursor,
       with_payload: true,
-      with_vector: true,
+      with_vector: false,
     });
     // Server-side filter is authoritative; client-side is defense-in-depth
     // in case an adapter (mock or remote proxy) returns a tombstone it
@@ -135,11 +138,12 @@ export async function executeList(
       .map((p) =>
         pointToRecord(
           String(p.id),
-          (p.vector as number[] | undefined) ?? [],
+          [],
           (p.payload ?? {}) as Record<string, unknown>,
         ),
       )
-      .filter((it) => input.includeDeleted || it.deletedAt === undefined);
+      .filter((it) => it.namespace === namespace &&
+        (input.includeDeleted || it.deletedAt === undefined));
     return {
       ok: true,
       namespace,
@@ -260,14 +264,14 @@ export async function executeGet(
     throw err;
   }
 
-  const start = await deps.vectors.getById(namespace, input.id);
+  const start = await deps.vectors.getById(namespace, input.id, { withVector: false });
   if (!start) {
     return { ok: false, code: "not_found", message: `no record with id ${input.id}` };
   }
 
   // Audit reads can return the raw record (including tombstones).
   if (!input.followAliases) {
-    return { ok: true, namespace, record: start, chain: [] };
+    return { ok: true, namespace, record: stripEmbedding(start), chain: [] };
   }
 
   // Walk forward to the head. A record is the head when it is live
@@ -294,7 +298,7 @@ export async function executeGet(
   return {
     ok: true,
     namespace,
-    record: current,
+    record: stripEmbedding(current),
     chain: chain.filter((id, idx) => idx === 0 || id !== chain[idx - 1]),
   };
 }
@@ -454,7 +458,7 @@ export async function executeUpdate(
   }
 
   const existing = await deps.vectors.getById(namespace, input.id);
-  if (!existing || existing.deletedAt) {
+  if (!existing || existing.id !== input.id || existing.namespace !== namespace || existing.deletedAt) {
     return { ok: false, code: "not_found", message: `no record with id ${input.id}` };
   }
 
@@ -620,6 +624,7 @@ export type ExportDeps = {
   config: PluginConfig;
   qdrantClient: QdrantClient;
   ownedCollection: string;
+  assertCurrent?: () => void;
 };
 
 export async function executeExport(
@@ -656,6 +661,7 @@ export async function executeExport(
   });
   try {
     // Canonical total comes from Qdrant, not from the page we happen to read.
+    deps.assertCurrent?.();
     const countResponse = await deps.qdrantClient.count(deps.ownedCollection, {
       filter,
       exact: true,
@@ -668,6 +674,7 @@ export async function executeExport(
     let nextCursor: ScrollCursor | null = null;
     let truncated = false;
     while (pages < input.maxPages) {
+      deps.assertCurrent?.();
       const page = await deps.qdrantClient.scroll(deps.ownedCollection, {
         filter,
         limit: input.pageSize,
@@ -683,7 +690,8 @@ export async function executeExport(
           (p.payload ?? {}) as Record<string, unknown>,
         );
         // Server-side filter is authoritative; client-side is
-        // defense-in-depth in case an adapter returns a tombstone.
+        // defense-in-depth in case an adapter returns a foreign row or tombstone.
+        if (rec.namespace !== namespace) continue;
         if (!input.includeDeleted && rec.deletedAt !== undefined) continue;
         items.push(stripEmbedding(rec));
       }
@@ -695,7 +703,7 @@ export async function executeExport(
       // the index was genuinely exhausted.
       const lastPoint = page.points[page.points.length - 1];
       const syntheticCursor: ScrollCursor | null = lastPoint
-        ? ScrollCursorSchema.parse(String(lastPoint.id))
+        ? ScrollCursorSchema.parse(lastPoint.id)
         : null;
       const serverCursor =
         page.next_page_offset == null

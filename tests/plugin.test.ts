@@ -1,10 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import plugin from "../src/index.js";
 
-const fixtures = vi.hoisted(() => ({ search: vi.fn(), get: vi.fn(), close: vi.fn(), store: vi.fn(), getById: vi.fn(), softDelete: vi.fn() }));
-vi.mock("../src/qdrant.js", () => ({ createQdrantClient: () => ({ raw: {}, targetCollection: "owned" }), bootstrapCollection: async () => ({}) }));
-vi.mock("../src/vectors.js", () => ({ createVectorOps: () => ({ getById: fixtures.getById, softDelete: fixtures.softDelete }) }));
-vi.mock("../src/embeddings.js", () => ({ OllamaEmbeddingProvider: class {} }));
+const fixtures = vi.hoisted(() => ({ search: vi.fn(), get: vi.fn(), close: vi.fn(), store: vi.fn(), getById: vi.fn(), softDelete: vi.fn(), count: vi.fn(), scroll: vi.fn(), upsert: vi.fn(), embed: vi.fn(), findBySupersedesId: vi.fn(), retrieve: vi.fn(), findByContentHash: vi.fn() }));
+vi.mock("../src/qdrant.js", () => ({ createQdrantClient: () => ({ raw: { count: fixtures.count, scroll: fixtures.scroll, retrieve: fixtures.retrieve }, targetCollection: "owned" }), bootstrapCollection: async () => ({}) }));
+vi.mock("../src/vectors.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/vectors.js")>(),
+  createVectorOps: () => ({
+    getById: fixtures.getById,
+    softDelete: fixtures.softDelete,
+    upsert: fixtures.upsert,
+    findBySupersedesId: fixtures.findBySupersedesId,
+    findByContentHash: fixtures.findByContentHash,
+  }),
+}));
+vi.mock("../src/embeddings.js", () => ({ OllamaEmbeddingProvider: class { embed = fixtures.embed; } }));
 vi.mock("../src/provider-backend.js", () => ({ createProviderBackend: () => ({}) }));
 vi.mock("../src/store.js", () => ({ executeStore: fixtures.store }));
 vi.mock("../src/provider.js", () => ({ createProviderRuntime: () => ({ open: async ({ context }: any) => {
@@ -18,29 +27,36 @@ const context = () => ({ agentId: "zatch", sessionKey: "agent:zatch:test", sandb
   memoryAudience: { kind: "owner-private" as const, agentId: "zatch" },
   assertInvocationCurrent: vi.fn(), assertMemoryAudienceCurrent: vi.fn() });
 
-function setup() {
+function setup(
+  automation = { autoRecall: true, autoCapture: true },
+  ownerNamespace = namespace,
+) {
   const tools = new Map<string, any>();
   const hooks = new Map<string, unknown>();
+  const descriptors = new Map<string, any>();
   const registerMemoryCapability = vi.fn();
+  const registerGatewayMethod = vi.fn<NonNullable<Parameters<typeof plugin.register>[0]["registerGatewayMethod"]>>();
   plugin.register({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     pluginConfig: { qdrant: { url: "http://127.0.0.1:1" },
       embedding: { provider: "ollama", baseUrl: "http://127.0.0.1:11434", model: "qwen3-embedding:8b", dimensions: 4096 },
-      providerOwnerNamespaces: { zatch: namespace }, automation: { autoRecall: true, autoCapture: true } },
+      providerOwnerNamespaces: { zatch: ownerNamespace }, readOnlySources: ["legacy-source"], automation },
     registerMemoryCapability,
-    registerTool: (factory: any, opts) => { expect(factory.contextVersion).toBe(2); tools.set(opts!.name!, factory.create); },
+    registerGatewayMethod,
+    registerTool: (factory: any, opts) => { expect(factory.contextVersion).toBe(2); tools.set(opts!.name!, factory.create);
+      descriptors.set(opts!.name!, factory.create(context()).parameters); },
     on: (name, handler) => { hooks.set(name, handler); },
   });
-  return { tools, hooks, registerMemoryCapability };
+  return { tools, hooks, registerMemoryCapability, descriptors, registerGatewayMethod };
 }
 
 describe("host tool authorization boundary", () => {
   it("registers the provider while suppressing unverified automation and mutations", async () => {
     const { tools, hooks, registerMemoryCapability } = setup();
-    expect(registerMemoryCapability).toHaveBeenCalledOnce();
+    expect(registerMemoryCapability).toHaveBeenCalledWith(expect.objectContaining({
+      recallToolNames: ["forge_memory_recall"],
+    }));
     expect(hooks.size).toBe(0);
-    for (const name of ["forge_memory_update", "forge_memory_import", "forge_memory_export", "forge_memory_list", "forge_memory_status"]) {
-      expect((await tools.get(name)(context()).execute("id", { namespace })).isError).toBe(true);
-    }
+    expect((await tools.get("forge_memory_status")(context()).execute("id", { namespace })).isError).toBe(true);
   });
 
   it("denies absent, foreign, sandboxed and revoked authority before backend access", async () => {
@@ -56,11 +72,39 @@ describe("host tool authorization boundary", () => {
     expect(fixtures.search).not.toHaveBeenCalled();
   });
 
+  it.each(["assertMemoryAudienceCurrent", "assertInvocationCurrent"] as const)(
+    "denies owner-scoped tool calls before backend access when %s is missing",
+    async (callback) => {
+      for (const mock of [fixtures.store, fixtures.getById, fixtures.search, fixtures.count,
+        fixtures.scroll, fixtures.upsert, fixtures.softDelete]) mock.mockClear();
+      const { tools } = setup();
+      const ctx = { ...context(), [callback]: undefined };
+      const id = "a070c513-551e-4f7a-b961-edf505331c2a";
+      const calls = {
+        forge_memory_store: { namespace, text: "fixture", category: "fact" },
+        forge_memory_get: { namespace, id },
+        forge_memory_recall: { query: "fixture" },
+        forge_memory_list: { namespace },
+        forge_memory_update: { namespace, id, text: "updated fixture" },
+        forge_memory_forget: { namespace, ids: [id] },
+        forge_memory_export: { namespace },
+      };
+      for (const [name, params] of Object.entries(calls)) {
+        const result = await tools.get(name)(ctx).execute("id", params);
+        expect(result, name).toMatchObject({
+          isError: true, details: { error: "Memory access denied" },
+        });
+      }
+      for (const mock of [fixtures.store, fixtures.getById, fixtures.search, fixtures.count,
+        fixtures.scroll, fixtures.upsert, fixtures.softDelete]) expect(mock).not.toHaveBeenCalled();
+    },
+  );
+
   it("routes authorized reads through the provider and rechecks authority after the read", async () => {
     fixtures.search.mockReset().mockResolvedValue({ hits: [{ excerpt: "safe" }] });
     fixtures.close.mockReset().mockResolvedValue(undefined);
     const ctx = context();
-    const result = await setup().tools.get("forge_memory_recall")(ctx).execute("id", { namespace, query: "hello" });
+    const result = await setup().tools.get("forge_memory_recall")(ctx).execute("id", { query: "hello" });
     expect(result.isError).toBeUndefined();
     expect(JSON.parse(result.content[0].text).hits[0].excerpt).toBe("safe");
     expect(ctx.assertMemoryAudienceCurrent).toHaveBeenCalled();
@@ -68,6 +112,17 @@ describe("host tool authorization boundary", () => {
     const revoked = await setup().tools.get("forge_memory_recall")(ctx).execute("id", { namespace, query: "hello" });
     expect(revoked.isError).toBe(true);
     expect(JSON.stringify(revoked)).not.toContain("secret");
+  });
+
+  it("uses the configured recall floor and preserves an explicit zero", async () => {
+    fixtures.search.mockReset().mockResolvedValue({ hits: [] });
+    fixtures.close.mockReset().mockResolvedValue(undefined);
+    const recall = setup().tools.get("forge_memory_recall")(context());
+
+    await recall.execute("id", { query: "fixture" });
+    await recall.execute("id", { query: "fixture", minimumScore: 0 });
+    expect(fixtures.search).toHaveBeenNthCalledWith(1, expect.objectContaining({ minScore: 0.65 }));
+    expect(fixtures.search).toHaveBeenNthCalledWith(2, expect.objectContaining({ minScore: 0 }));
   });
 
   it("stores only for a mapped owner and derives provenance from the trusted session", async () => {
@@ -82,11 +137,76 @@ describe("host tool authorization boundary", () => {
     expect(fixtures.store).toHaveBeenCalledTimes(1);
   });
 
+  it("does not log raw store arguments before rejecting a caller", async () => {
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const store = setup().tools.get("forge_memory_store");
+      const result = await store({ ...context(), memoryAudience: undefined }).execute("id", {
+        namespace, text: "private store probe", category: "fact",
+      });
+      expect(result).toMatchObject({ isError: true });
+      expect(diagnostic).not.toHaveBeenCalled();
+    } finally {
+      diagnostic.mockRestore();
+    }
+  });
+
   it("rejects bulk deletion and foreign authority before any deletion", async () => {
     const tool = setup().tools.get("forge_memory_forget");
     const ctx = context();
     expect((await tool(ctx).execute("id", { namespace, ids: ["a", "b"] })).isError).toBe(true);
     expect((await tool({ ...ctx, memoryAudience: undefined }).execute("id", { namespace, ids: ["a"] })).isError).toBe(true);
+  });
+
+  it("does not dispatch a store write when authority is revoked during embedding", async () => {
+    const ctx = context();
+    const { executeStore } = await vi.importActual<typeof import("../src/store.js")>("../src/store.js");
+    fixtures.store.mockImplementationOnce(executeStore);
+    fixtures.findByContentHash.mockReset().mockResolvedValue(null);
+    fixtures.upsert.mockClear();
+    fixtures.embed.mockReset().mockImplementation(async () => {
+      ctx.assertMemoryAudienceCurrent.mockImplementation(() => { throw new Error("revoked"); });
+      return { vectors: [[1]] };
+    });
+
+    const store = setup().tools.get("forge_memory_store");
+    const result = await store(ctx).execute("id", {
+      namespace, text: "A valid memory that must not be written", category: "fact",
+    });
+    expect(result).toMatchObject({ isError: true, details: { code: "internal", error: "revoked" } });
+    expect(fixtures.embed).toHaveBeenCalledOnce();
+    expect(fixtures.upsert).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes a dispatched store from a write blocked by the guard", async () => {
+    const { executeStore } = await vi.importActual<typeof import("../src/store.js")>("../src/store.js");
+    fixtures.store.mockImplementationOnce(executeStore);
+    fixtures.findByContentHash.mockReset().mockResolvedValue(null);
+    fixtures.embed.mockReset().mockResolvedValue({ vectors: [[1]] });
+    fixtures.upsert.mockReset().mockRejectedValue(new Error("timeout"));
+
+    const store = setup().tools.get("forge_memory_store");
+    const result = await store(context()).execute("id", {
+      namespace, text: "A memory with uncertain write outcome", category: "fact",
+    });
+    expect(result).toMatchObject({ isError: true, details: { code: "outcome_unknown" } });
+    expect(fixtures.upsert).toHaveBeenCalledOnce();
+  });
+
+  it("does not dispatch a deletion when authority is revoked during the lookup", async () => {
+    const id = "a070c513-551e-4f7a-b961-edf505331c2a";
+    const ctx = context();
+    fixtures.getById.mockReset().mockImplementationOnce(async () => {
+      ctx.assertInvocationCurrent.mockImplementation(() => { throw new Error("revoked"); });
+      return { id, namespace };
+    });
+    fixtures.softDelete.mockClear();
+
+    const forget = setup().tools.get("forge_memory_forget");
+    const result = await forget(ctx).execute("id", { namespace, ids: [id] });
+    expect(result).toMatchObject({ isError: true, details: { code: "internal", error: "revoked" } });
+    expect(fixtures.getById).toHaveBeenCalledOnce();
+    expect(fixtures.softDelete).not.toHaveBeenCalled();
   });
 
   it("reports uncertain outcome if a dispatched deletion times out", async () => {
@@ -96,5 +216,285 @@ describe("host tool authorization boundary", () => {
     const result = await tool(context()).execute("id", { namespace, ids: ["a070c513-551e-4f7a-b961-edf505331c2a"] });
     expect(result).toMatchObject({ isError: true, details: { code: "outcome_unknown" } });
     expect(fixtures.softDelete).toHaveBeenCalledOnce();
+  });
+});
+
+describe("bound automatic memory", () => {
+  const binding = {
+    sessionKey: "agent:zatch:test",
+    senderId: "owner",
+    channelId: "discord",
+    accountId: "zatch",
+  };
+  const automation = { namespace, binding, autoRecall: true, autoCapture: true };
+  const message = "I prefer deployment announcements in the operations channel.";
+  const turn = () => ({
+    ...context(),
+    ...binding,
+    channel: "discord",
+    channelId: "conversation-id",
+    inputProvenance: { kind: "external_user" },
+  });
+
+  it.each([
+    ["agent=zatch:user=owner", namespace],
+    [namespace, "agent=zatch:user=owner"],
+  ])("uses canonical authority for owner %s and binding %s", async (owner, boundNamespace) => {
+    fixtures.search.mockReset().mockResolvedValue({
+      hits: [{ reference: { id: "record" }, excerpt: "Existing preference", score: 0.8 }],
+    });
+    fixtures.store.mockReset().mockResolvedValue({ ok: true });
+    const hook = setup({ ...automation, namespace: boundNamespace }, owner).hooks.get("before_prompt_build") as
+      (event: { currentUserMessage?: string; prompt?: string }, ctx: ReturnType<typeof turn>) =>
+        Promise<{ prependContext: string } | undefined>;
+    expect(await hook({ currentUserMessage: message }, { ...turn(), senderId: "other" })).toBeUndefined();
+    expect(await hook({ currentUserMessage: message }, { ...turn(), sandboxed: true })).toBeUndefined();
+    expect(await hook({ currentUserMessage: message }, {
+      ...turn(), inputProvenance: { kind: "internal_system" },
+    })).toBeUndefined();
+    expect(await hook({ prompt: message }, turn())).toBeUndefined();
+    const foreignHook = setup({
+      ...automation,
+      namespace: "agent=zatch:user=other:environment=lab",
+    }, owner).hooks.get("before_prompt_build") as typeof hook;
+    expect(await foreignHook({ currentUserMessage: message }, turn())).toBeUndefined();
+    expect(fixtures.search).not.toHaveBeenCalled();
+    expect(fixtures.store).not.toHaveBeenCalled();
+
+    const result = await hook({ currentUserMessage: message }, turn());
+    expect(result?.prependContext).toContain("Existing preference");
+    expect(fixtures.search).toHaveBeenCalledWith({ query: message });
+    expect(fixtures.store).toHaveBeenCalledWith(expect.objectContaining({
+      namespace, text: message, source: "auto-capture", sourceSessionId: binding.sessionKey,
+    }), expect.any(Object));
+    await hook({ currentUserMessage: message }, turn());
+    expect(fixtures.store).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Forge list authorization", () => {
+  const foreign = "agent=other:user=owner:environment=lab";
+
+  it("rejects foreign namespaces and missing owner authority before Qdrant access", async () => {
+    fixtures.count.mockClear();
+    fixtures.scroll.mockClear();
+    const list = setup().tools.get("forge_memory_list");
+    for (const [ctx, requested] of [
+      [context(), foreign],
+      [{ ...context(), memoryAudience: undefined }, namespace],
+      [{ ...context(), sandboxed: true }, namespace],
+    ] as const) {
+      const result = await list(ctx).execute("id", { namespace: requested });
+      expect(result).toMatchObject({ isError: true, details: { error: "Memory access denied" } });
+    }
+    expect(fixtures.count).not.toHaveBeenCalled();
+    expect(fixtures.scroll).not.toHaveBeenCalled();
+  });
+
+  it("uses the canonical owner namespace and keeps foreign rows out of the response", async () => {
+    fixtures.count.mockReset().mockResolvedValue({ count: 1 });
+    fixtures.scroll.mockReset().mockResolvedValue({ points: [
+      { id: "owned", payload: { namespace } },
+      { id: "foreign", payload: { namespace: foreign } },
+    ] });
+    const list = setup().tools.get("forge_memory_list");
+    const result = await list(context()).execute("id", { namespace: "agent=zatch:user=owner" });
+    expect(result).toMatchObject({ details: { ok: true, items: [{ id: "owned", namespace }] } });
+    expect(fixtures.scroll.mock.calls[0][1].filter.must).toContainEqual({
+      key: "namespace", match: { value: namespace },
+    });
+  });
+
+  it("stops before fetching records when authority is revoked during the count", async () => {
+    const ctx = context();
+    fixtures.scroll.mockClear();
+    fixtures.count.mockReset().mockImplementation(async () => {
+      ctx.assertMemoryAudienceCurrent.mockImplementation(() => { throw new Error("revoked"); });
+      return { count: 1 };
+    });
+    const list = setup().tools.get("forge_memory_list");
+    const result = await list(ctx).execute("id", { namespace });
+    expect(result).toMatchObject({ isError: true, details: { error: "revoked" } });
+    expect(fixtures.scroll).not.toHaveBeenCalled();
+  });
+});
+
+describe("Forge update authorization", () => {
+  const id = "a070c513-551e-4f7a-b961-edf505331c2a";
+  const foreign = "agent=other:user=owner:environment=lab";
+  const record = { id, namespace, text: "Original decision", embedding: [1] };
+
+  it("denies foreign namespaces and missing owner authority before Qdrant access", async () => {
+    fixtures.getById.mockClear();
+    fixtures.upsert.mockClear();
+    const update = setup().tools.get("forge_memory_update");
+    for (const [ctx, requested] of [
+      [context(), foreign],
+      [{ ...context(), memoryAudience: undefined }, namespace],
+    ] as const) {
+      const result = await update(ctx).execute("id", { namespace: requested, id, importance: 0.6 });
+      expect(result).toMatchObject({ isError: true, details: { error: "Memory access denied" } });
+    }
+    expect(fixtures.getById).not.toHaveBeenCalled();
+    expect(fixtures.upsert).not.toHaveBeenCalled();
+  });
+
+  it("rejects a foreign record returned by the backend and allows the canonical owner update", async () => {
+    fixtures.getById.mockReset()
+      .mockResolvedValueOnce({ ...record, namespace: foreign })
+      .mockResolvedValueOnce(record);
+    fixtures.findBySupersedesId.mockReset().mockResolvedValue(null);
+    fixtures.upsert.mockReset().mockResolvedValue(undefined);
+    const update = setup().tools.get("forge_memory_update");
+    const params = { namespace: "agent=zatch:user=owner", id, importance: 0.6 };
+    expect(await update(context()).execute("id", params))
+      .toMatchObject({ isError: true, details: { code: "not_found" } });
+    expect(fixtures.upsert).not.toHaveBeenCalled();
+
+    expect(await update(context()).execute("id", params))
+      .toMatchObject({ details: { ok: true, record: { id, namespace, importance: 0.6 } } });
+    expect(fixtures.getById).toHaveBeenCalledWith(namespace, id);
+    expect(fixtures.upsert).toHaveBeenCalledOnce();
+  });
+
+  it("stops before writing when authority is revoked during embedding", async () => {
+    const ctx = context();
+    fixtures.getById.mockReset().mockResolvedValue(record);
+    fixtures.findBySupersedesId.mockReset().mockResolvedValue(null);
+    fixtures.upsert.mockClear();
+    fixtures.embed.mockReset().mockImplementation(async () => {
+      ctx.assertMemoryAudienceCurrent.mockImplementation(() => { throw new Error("revoked"); });
+      return { vectors: [[1]] };
+    });
+    const update = setup().tools.get("forge_memory_update");
+    const result = await update(ctx).execute("id", { namespace, id, text: "Updated decision" });
+    expect(result).toMatchObject({ isError: true, details: { error: "revoked" } });
+    expect(fixtures.upsert).not.toHaveBeenCalled();
+  });
+
+  it("does not retire the predecessor when authority is revoked during replacement", async () => {
+    const ctx = context();
+    fixtures.getById.mockReset().mockResolvedValue(record);
+    fixtures.softDelete.mockClear();
+    fixtures.upsert.mockReset().mockImplementation(async () => {
+      ctx.assertInvocationCurrent.mockImplementation(() => { throw new Error("revoked"); });
+    });
+    const update = setup().tools.get("forge_memory_update");
+    const result = await update(ctx).execute("id", { namespace, id, supersede: true });
+    expect(result).toMatchObject({ isError: true, details: { code: "outcome_unknown" } });
+    expect(fixtures.upsert).toHaveBeenCalledOnce();
+    expect(fixtures.softDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe("Forge export authorization", () => {
+  const foreignNamespace = "agent=other:user=owner:environment=lab";
+
+  it("rejects foreign namespaces and missing owner authority before querying Qdrant", async () => {
+    fixtures.count.mockClear();
+    fixtures.scroll.mockClear();
+    const exportMemory = setup().tools.get("forge_memory_export");
+    for (const [ctx, requested] of [
+      [context(), foreignNamespace],
+      [{ ...context(), memoryAudience: undefined }, namespace],
+      [{ ...context(), sandboxed: true }, namespace],
+    ] as const) {
+      const result = await exportMemory(ctx).execute("id", { namespace: requested });
+      expect(result).toMatchObject({ isError: true, details: { error: "Memory access denied" } });
+    }
+    expect(fixtures.count).not.toHaveBeenCalled();
+    expect(fixtures.scroll).not.toHaveBeenCalled();
+  });
+
+  it("supports the advertised pagination and returns only the owner's records", async () => {
+    fixtures.count.mockReset().mockResolvedValue({ count: 2 });
+    fixtures.scroll.mockReset().mockResolvedValue({ points: [
+      { id: 4, payload: { namespace } },
+      { id: 5, payload: { namespace: foreignNamespace } },
+    ] });
+    const { tools, descriptors } = setup();
+    const descriptor = descriptors.get("forge_memory_export");
+    expect(Object.keys(descriptor.properties).sort()).toEqual([
+      "cursor", "includeDeleted", "maxPages", "namespace", "pageSize",
+    ]);
+    const result = await tools.get("forge_memory_export")(context()).execute("id", {
+      namespace: "agent=zatch:user=owner", cursor: 4, pageSize: 2, maxPages: 1,
+    });
+    expect(result).toMatchObject({ details: {
+      ok: true, items: [{ id: "4", namespace }], nextCursor: 5, truncated: true,
+    } });
+    expect(fixtures.scroll).toHaveBeenCalledOnce();
+    expect(fixtures.scroll).toHaveBeenCalledWith("owned", expect.objectContaining({
+      offset: 4, limit: 2, with_vector: false,
+    }));
+  });
+
+  it("stops paging and withholds fetched records when authority is revoked", async () => {
+    const ctx = context();
+    fixtures.count.mockReset().mockResolvedValue({ count: 2 });
+    fixtures.scroll.mockReset().mockImplementation(async () => {
+      ctx.assertMemoryAudienceCurrent.mockImplementation(() => { throw new Error("revoked"); });
+      return { points: [{ id: 4, payload: { namespace, text: "withheld" } }], next_page_offset: 5 };
+    });
+    const exportMemory = setup().tools.get("forge_memory_export");
+    const result = await exportMemory(ctx).execute("id", { namespace, pageSize: 1, maxPages: 2 });
+    expect(result).toMatchObject({ isError: true, details: { error: "revoked" } });
+    expect(JSON.stringify(result)).not.toContain("withheld");
+    expect(fixtures.scroll).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Forge admin import", () => {
+  const point = { id: 4, payload: { namespace, text: "Legacy decision" } };
+
+  it("registers only an admin Gateway method and fails closed without the host fence", async () => {
+    const { tools, registerGatewayMethod } = setup();
+    expect(tools.has("forge_memory_import")).toBe(false);
+    expect(registerGatewayMethod).toHaveBeenCalledExactlyOnceWith(
+      "memory-qdrant-forge.import", expect.any(Function),
+      { scope: "operator.admin", profileAccess: "required" },
+    );
+    fixtures.scroll.mockClear();
+    const [, importMemory] = registerGatewayMethod.mock.calls[0];
+    expect(await importMemory({ params: { dryRun: false } })).toMatchObject({
+      ok: false, code: "access_denied",
+    });
+    expect(await importMemory({
+      params: { source: "unconfigured", dryRun: false }, assertHandlerCurrent: vi.fn(),
+    })).toMatchObject({ ok: false, code: "invalid_input" });
+    expect(fixtures.scroll).not.toHaveBeenCalled();
+  });
+
+  it("previews by default and only writes on an explicit apply", async () => {
+    const [, importMemory] = setup().registerGatewayMethod.mock.calls[0];
+    const assertHandlerCurrent = vi.fn();
+    fixtures.scroll.mockReset().mockResolvedValue({ points: [point] });
+    fixtures.upsert.mockReset().mockResolvedValue(undefined);
+    fixtures.findByContentHash.mockReset().mockResolvedValue(null);
+    fixtures.retrieve.mockReset().mockResolvedValue([{ ...point, vector: [1] }]);
+    expect(await importMemory({ params: {}, assertHandlerCurrent }))
+      .toMatchObject({ ok: true, dryRun: true, scanned: 1, imported: 1 });
+    expect(fixtures.upsert).not.toHaveBeenCalled();
+
+    expect(await importMemory({ params: { dryRun: false }, assertHandlerCurrent }))
+      .toMatchObject({ ok: true, dryRun: false, scanned: 1, imported: 1 });
+    expect(fixtures.upsert).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ namespace, text: point.payload.text }),
+    );
+  });
+
+  it("stops before writing if the host revokes the request during retrieval", async () => {
+    const [, importMemory] = setup().registerGatewayMethod.mock.calls[0];
+    const assertHandlerCurrent = vi.fn();
+    fixtures.scroll.mockReset().mockResolvedValue({ points: [point] });
+    fixtures.findByContentHash.mockReset().mockResolvedValue(null);
+    fixtures.upsert.mockClear();
+    fixtures.retrieve.mockReset().mockImplementation(async () => {
+      assertHandlerCurrent.mockImplementation(() => { throw new Error("revoked"); });
+      return [{ ...point, vector: [1] }];
+    });
+    await expect(importMemory({ params: { dryRun: false }, assertHandlerCurrent }))
+      .rejects.toThrow("revoked");
+    expect(fixtures.upsert).not.toHaveBeenCalled();
   });
 });

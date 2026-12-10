@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { guardedEmbedding, guardedVectors } from "../src/guarded-io.js";
 import { executeStore } from "../src/store.js";
-import { DEFAULT_CONFIG } from "../src/config.js";
+import { TEST_CONFIG } from "./fixtures.js";
 import { executeForget } from "../src/ops.js";
 
 const namespace = "agent=zatch:user=owner:environment=lab";
@@ -14,7 +14,7 @@ describe("guarded storage I/O", () => {
     const embedding = { name: "fixture", model: "fixture", dimensions: 2,
       embed: vi.fn().mockImplementation(async () => { revoked = true; return { vectors: [[1, 0]] }; }), ping: vi.fn() };
     await expect(executeStore({ namespace, text: "A safe memory", category: "fact" }, {
-      config: DEFAULT_CONFIG, vectors: guardedVectors(vectors as never, namespace, guard), embedding: guardedEmbedding(embedding, guard),
+      config: TEST_CONFIG, vectors: guardedVectors(vectors as never, namespace, guard), embedding: guardedEmbedding(embedding, guard),
     })).rejects.toThrow("revoked");
     expect(vectors.upsert).not.toHaveBeenCalled();
   });
@@ -31,7 +31,7 @@ describe("guarded storage I/O", () => {
     const guard = () => { if (revoked) throw new Error("revoked"); };
     const vectors = { getById: vi.fn().mockImplementation(async () => { revoked = true; return { id: "fixture" }; }), softDelete: vi.fn() };
     await expect(executeForget({ namespace, ids: ["a070c513-551e-4f7a-b961-edf505331c2a"] }, {
-      config: DEFAULT_CONFIG, vectors: guardedVectors(vectors as never, namespace, guard),
+      config: TEST_CONFIG, vectors: guardedVectors(vectors as never, namespace, guard),
     })).rejects.toThrow("revoked");
     expect(vectors.softDelete).not.toHaveBeenCalled();
   });

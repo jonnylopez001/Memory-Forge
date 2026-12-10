@@ -1,5 +1,14 @@
 # STATUS — memory-qdrant-forge
 
+## 2026-12-10 — OpenClaw 2026.12.7 compatibility
+
+- Forge 2026.12.6 passes the SDK contract check against OpenClaw 2026.12.7.
+- The running OpenClaw 2026.12.7 Gateway loaded Forge 2026.12.6, reported the
+  memory provider ready, and completed a read-only memory search.
+- A managed host upgrade can leave Forge’s peer symlink pointing at the previous
+  release. If Forge is unloaded, check the active install’s host link against the
+  running Gateway version before reloading the plugin.
+
 ## 2026-12-08 — OpenClaw 2026.12.5 SDK compatibility (v2026.12.5)
 
 - **SDK contract verified against three OpenClaw releases.** `npm run check:sdk` passes

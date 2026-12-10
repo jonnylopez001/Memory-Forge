@@ -104,8 +104,10 @@ type MemoryRecord = {
 | `forge_memory_update`  | Update by ID or supersede                                             |
 | `forge_memory_forget`  | ID-based soft delete; query-based delete requires disambiguation     |
 | `forge_memory_export`  | Authorized namespace export; vectors excluded by default             |
-| `forge_memory_import`  | Explicitly mapped, dry-run-capable legacy source import              |
 | `forge_memory_status`  | Plugin / Qdrant / embedding health, counts, last error                |
+
+The `memory-qdrant-forge.import` Gateway method requires `operator.admin` and
+a verified profile. It previews by default and imports only configured sources.
 
 ## Ranking pipeline (Phase 4)
 
@@ -135,15 +137,16 @@ requires pinning `automation.namespace` and an exact `automation.binding`
 (session key, sender ID, channel ID, account ID) — the plugin refuses to wire an
 automation that would guess where memories live or get written.
 
-- **Auto-recall** — `before_prompt_build`: embeds the tail of the turn
-  prompt as the recall query and returns matching memories as
+- **Auto-recall** — `before_prompt_build`: embeds the host-provided current
+  user message as the recall query and returns matching memories as
   `prependContext`. Failures never break the turn (logged, hook returns
   void).
-- **Auto-capture** — `message_received`: stores qualifying inbound
+- **Auto-capture** — `before_prompt_build`: stores qualifying current user
   messages as `episode` records with `source=auto-capture`, low
   importance/confidence.
 
-Both pass through gates in addition to the store/recall pipelines' own
+Both require a host-confirmed external user turn, an unsandboxed owner-private audience,
+and the agent’s configured owner namespace. Both pass through gates in addition to the store/recall pipelines’ own
 validation: secret rejection + injection quarantine (`src/safety.ts`),
 length bounds (`captureMinChars`/`captureMaxChars`), exact-duplicate
 suppression for the process lifetime, and an hourly rate limit

@@ -10,7 +10,9 @@ Forge's own collection.
 Explicit memory operations, dense/BM25 reranking, MMR, and opt-in automation are
 implemented. The September 6 correctness pass fixes deletion visibility, durable
 exact deduplication, supersede ordering, recall safety, and automation binding.
-Gateway installation and live hook validation are still outstanding.
+Forge **2026.12.6** has been verified on **OpenClaw 2026.12.7**. The SDK
+contract check, Gateway plugin load, provider health, and read-only memory
+search passed.
 
 See [STATUS](docs/STATUS.md) and [ARCHITECTURE](docs/ARCHITECTURE.md).
 
@@ -18,12 +20,21 @@ See [STATUS](docs/STATUS.md) and [ARCHITECTURE](docs/ARCHITECTURE.md).
 
 `forge_memory_store`, `forge_memory_recall`, `forge_memory_list`,
 `forge_memory_get`, `forge_memory_update`, `forge_memory_forget`,
-`forge_memory_export`, `forge_memory_import`, `forge_memory_status`.
+`forge_memory_export`, `forge_memory_status`.
 The `forge_` prefix avoids collisions with memory-core.
+
+Legacy import is available to authenticated Gateway administrators through
+`memory-qdrant-forge.import`. It accepts only configured read-only sources and
+previews by default. Use `dryRun: false` explicitly to write imported records.
+
+```bash
+openclaw gateway call memory-qdrant-forge.import --params '{"maxRecords": 10}'
+```
 
 ## Development
 
-Node 24+; TypeScript ESM. API contract checked against OpenClaw **2026.12.5**.
+Node 24+ and TypeScript ESM. The SDK contract was checked against OpenClaw
+**2026.12.7**.
 
 ```bash
 npm ci --legacy-peer-deps
@@ -57,12 +68,22 @@ Zod schema. Credentials remain host-managed; never put them into plugin examples
 When plugin config is absent, Forge defaults to `QDRANT_URL` or the current
 `http://10.0.0.238:30413` endpoint.
 
+Ollama requests use `embedding.timeoutMs` (default 15,000 ms). Increase it if
+the embedding model takes longer to load after idle. Qdrant uses its own
+`qdrant.timeoutMs` setting (default 5,000 ms).
+
 Namespaces use `agent=zatch:user=jonny:environment=lab` syntax. External sources
 must carry a matching canonical namespace; unscoped legacy payloads need an
 explicit mapping/import before they can participate in recall.
 
-Automation is **off by default**. Enabling either hook requires a namespace and
-an exact runtime binding:
+Forge declares `forge_memory_recall` for OpenClaw Active Memory deep recall.
+That path uses Forge-owned records and the current agent’s owner namespace.
+The agent’s tool policy must allow the recall tool.
+
+Forge’s own automatic capture and recall are **off by default**. A private,
+unsandboxed owner turn must match the configured namespace and exact runtime
+binding. Use `autoCapture: true` to pilot capture, and keep `autoRecall: false`
+when Active Memory supplies recall. The binding has this shape:
 
 ```json
 {

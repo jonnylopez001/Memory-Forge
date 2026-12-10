@@ -15,10 +15,27 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
       guard();
       const vector = embedded.vectors[0];
       if (!vector) throw new Error("Embedding unavailable");
-      const hits = await vectors.searchByVector(namespace, vector, { limit, minimumScore: minScore });
+      const candidateLimit = Math.min(100, Math.max(limit, config.retrieval.candidateLimit));
+      const hits = await vectors.searchByVector(namespace, vector, { limit: candidateLimit, minimumScore: minScore });
       guard();
-      return hits.filter(hit => hit.record.namespace === namespace && isRecallable(hit.record))
-        .map(hit => ({ id: hit.record.id, text: hit.record.text.slice(0, config.retrieval.maxInjectedChars), score: hit.score }));
+
+      const ids = new Set<string>();
+      const texts = new Set<string>();
+      const results: Array<{ id: string; text: string; score: number }> = [];
+      for (const { record, score } of hits) {
+        if (!Number.isFinite(score) || score < minScore ||
+            record.namespace !== namespace || !isRecallable(record) ||
+            ids.has(record.id) || texts.has(record.text)) continue;
+        ids.add(record.id);
+        texts.add(record.text);
+        results.push({
+          id: record.id,
+          text: record.text.slice(0, config.retrieval.maxInjectedChars),
+          score,
+        });
+        if (results.length === limit) break;
+      }
+      return results;
     },
     async get(namespace, id, guard) {
       guard();

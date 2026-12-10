@@ -1,7 +1,7 @@
 {
   "id": "memory-qdrant-forge",
   "name": "Memory Forge (Qdrant)",
-  "version": "2026.12.5",
+  "version": "2026.12.6",
   "description": "Independent OpenClaw memory plugin. Qdrant vector store + Ollama/OpenAI embeddings. Option C: reads selected memory-core collections for reuse, writes to a plugin-owned collection at its own alias.",
   "kind": "memory",
   "categories": [
@@ -20,7 +20,6 @@
       "forge_memory_forget",
       "forge_memory_list",
       "forge_memory_status",
-      "forge_memory_import",
       "forge_memory_export"
     ]
   },
@@ -79,6 +78,12 @@
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991
+          },
+          "timeoutMs": {
+            "default": 15000,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 2147483647
           }
         },
         "required": [

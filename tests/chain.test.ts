@@ -70,7 +70,7 @@ describe("memory_get chain-aware reads", () => {
     expect(result).toMatchObject({
       ok: true,
       namespace,
-      record: { id: headId, text: "Replacement" },
+      record: { id: headId, text: "Replacement", embedding: [] },
     });
     if (!result.ok) return;
     expect(result.chain).toEqual([oldId]);

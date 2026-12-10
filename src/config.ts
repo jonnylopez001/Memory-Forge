@@ -30,6 +30,7 @@ export const PluginConfigSchema = z.object({
     baseUrl: z.string().url(),
     model: z.string().min(1),
     dimensions: z.number().int().positive(),
+    timeoutMs: z.number().int().positive().max(2_147_483_647).default(15_000),
   }),
   readOnlySources: z.array(z.string().min(1)).default([]),
   /** Explicit owner-private namespace per agent; no implicit access. */
