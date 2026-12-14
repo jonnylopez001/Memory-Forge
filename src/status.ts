@@ -24,7 +24,7 @@ import {
 } from "./qdrant.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 
-export const PLUGIN_VERSION = "2026.12.11-alpha.1";
+export const PLUGIN_VERSION = "2026.12.11-alpha.2";
 export const PLUGIN_ID = "memory-qdrant-forge";
 
 export type MemoryStatusSource = {

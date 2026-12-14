@@ -1,0 +1,46 @@
+.forge-memory-page {
+  --forge-border: var(--border, #a1a1aa);
+  --forge-muted: var(--muted, #71717a);
+  max-width: 68rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2.5rem);
+}
+
+.forge-memory-page h1 { margin: 0 0 1.25rem; font-size: clamp(1.5rem, 3vw, 2.25rem); }
+.forge-memory-page form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
+.forge-memory-page label { display: grid; gap: 0.4rem; }
+.forge-memory-page label:nth-child(2) { flex: 1 1 17rem; }
+.forge-memory-page input,
+.forge-memory-page select {
+  min-width: 0;
+  min-height: 2.5rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--forge-border);
+  border-radius: 0.5rem;
+  color: inherit;
+  background: var(--bg, Canvas);
+  font: inherit;
+}
+.forge-memory-page > p { color: var(--forge-muted); min-height: 1.5em; }
+.forge-memory-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.forge-memory-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; align-content: start; }
+.forge-memory-results button {
+  width: 100%;
+  padding: 0.8rem;
+  border: 1px solid var(--forge-border);
+  border-radius: 0.55rem;
+  background: var(--card, transparent);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.forge-memory-results button[aria-expanded="true"] { border-color: var(--accent, Highlight); }
+.forge-memory-preview { min-width: 0; padding: 1rem; border: 1px solid var(--forge-border); border-radius: 0.65rem; align-self: start; }
+.forge-memory-preview > div { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.forge-memory-preview h2 { margin: 0; font-size: 1.1rem; }
+.forge-memory-preview p:empty { display: none; }
+.forge-memory-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0; font: inherit; }
+@media (max-width: 700px) { .forge-memory-body { grid-template-columns: 1fr; } }

@@ -29,10 +29,11 @@ declare const hostAudience: SessionAuthority["audience"];
 const forgeAudience: ForgeAudience | undefined = hostAudience;
 const runtime: Provider = createProviderRuntime({ search: async () => [], get: async () => null, health: async () => "ready" }, {});
 `);
-const program = ts.createProgram([file], {
+const program = ts.createProgram([file, resolve(root, "browser/index.ts")], {
   target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.NodeNext,
   moduleResolution: ts.ModuleResolutionKind.NodeNext, noEmit: true,
   strict: true, skipLibCheck: true, allowImportingTsExtensions: true,
+  paths: { "openclaw/plugin-sdk/*": [resolve(sdkRoot, "dist/plugin-sdk/*.d.ts")] },
 });
 const diagnostics = ts.getPreEmitDiagnostics(program);
 if (diagnostics.length) {
