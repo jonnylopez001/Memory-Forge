@@ -10,6 +10,7 @@ Gateway plugin load, provider health, and live memory search passed. Forge **202
 and requires HTTPS for remote embedding endpoints. Correction **2026.12.7-1**
 screens imported metadata and sanitizes older records when tools return them.
 Forge **2026.12.9** targets OpenClaw **2026.12.9**.
+The **2026.12.11-alpha.1** preview targets OpenClaw **2026.12.11**.
 
 ## Install and configure
 
@@ -23,7 +24,7 @@ Build a local tarball from this checkout and install it on the Gateway host.
 npm ci --legacy-peer-deps
 npm run build
 npm pack
-openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.9.tgz
+openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.11-alpha.1.tgz
 ```
 
 Merge this example into your OpenClaw configuration. It selects Forge as the
