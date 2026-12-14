@@ -24,8 +24,37 @@ import {
 } from "./qdrant.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 
-export const PLUGIN_VERSION = "2026.12.11-alpha.2";
+export const PLUGIN_VERSION = "2026.12.11-alpha.3";
 export const PLUGIN_ID = "memory-qdrant-forge";
+
+type ProviderReachability = { reachable: boolean; latencyMs: number };
+
+export type ProviderDiagnosticsResult =
+  | { operation: "status"; qdrant: ProviderReachability; ollama: ProviderReachability }
+  | { operation: "embedding"; ready: false }
+  | { operation: "embedding"; ready: true; dimensions: number; latencyMs: number };
+
+export async function checkProviders(
+  qdrant: QdrantHandle,
+  embedding: EmbeddingProvider,
+): Promise<ProviderDiagnosticsResult> {
+  const [storage, ollama] = await Promise.all([probeQdrant(qdrant), embedding.ping()]);
+  return {
+    operation: "status",
+    qdrant: { reachable: storage.ok, latencyMs: storage.latencyMs },
+    ollama: { reachable: ollama.ok, latencyMs: ollama.latencyMs },
+  };
+}
+
+export async function testEmbedding(embedding: EmbeddingProvider): Promise<ProviderDiagnosticsResult> {
+  try {
+    // The embedding client validates vector length and numeric values. Discard the vector.
+    const { latencyMs } = await embedding.embed({ input: "Memory Forge readiness check" });
+    return { operation: "embedding", ready: true, dimensions: embedding.dimensions, latencyMs };
+  } catch {
+    return { operation: "embedding", ready: false };
+  }
+}
 
 export type MemoryStatusSource = {
   name: string;

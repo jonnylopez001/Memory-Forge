@@ -1,5 +1,6 @@
 import type { ControlUiPlugin, ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
+import type { ProviderDiagnosticsResult } from "../src/status.js";
 import "./style.css";
 
 const pluginId = "memory-qdrant-forge";
@@ -16,6 +17,102 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function createDiagnostics(
+  host: Parameters<ControlUiView>[1]["host"],
+  signal: AbortSignal,
+  lifetime: AbortSignal,
+) {
+  const section = element("section");
+  section.className = "forge-memory-diagnostics";
+  section.setAttribute("aria-label", "Provider diagnostics");
+  const heading = element("h2", "Provider diagnostics");
+  const actions = element("div");
+  const refresh = element("button", "Check providers");
+  const test = element("button", "Test embeddings");
+  for (const button of [refresh, test]) {
+    button.type = "button";
+    button.className = "btn";
+  }
+  actions.append(refresh, test);
+  const summary = element("dl");
+  const qdrant = element("dd", "Not checked");
+  const ollama = element("dd", "Not checked");
+  const embedding = element("dd", "Not tested");
+  summary.append(element("dt", "Qdrant"), qdrant, element("dt", "Ollama"), ollama,
+    element("dt", "Embeddings"), embedding);
+  const message = element("p");
+  message.setAttribute("role", "status");
+  section.append(heading, actions, summary, message);
+
+  let available = false;
+  let supported = true;
+  let pending = false;
+  let generation = 0;
+  const canCheck = () => !signal.aborted && !lifetime.aborted &&
+    host.connection.connected && host.connection.canRead;
+  function update() {
+    const nextAvailable = canCheck();
+    if (!nextAvailable && available) {
+      generation++;
+      pending = false;
+      supported = true;
+      qdrant.textContent = ollama.textContent = "Not checked";
+      embedding.textContent = "Not tested";
+      message.textContent = "";
+    }
+    available = nextAvailable;
+    refresh.disabled = test.disabled = !available || !supported || pending;
+  }
+
+  const describe = ({ reachable, latencyMs }: Extract<ProviderDiagnosticsResult, { operation: "status" }>["qdrant"]) =>
+    reachable ? `Reachable (${latencyMs} ms)` : "Unavailable";
+
+  async function check(operation: ProviderDiagnosticsResult["operation"]) {
+    if (!canCheck() || !supported || pending) return;
+    const current = ++generation;
+    const stillCurrent = () => canCheck() && current === generation;
+    pending = true;
+    update();
+    message.textContent = operation === "status" ? "Checking providers…" : "Generating a test embedding…";
+    try {
+      const result = await host.request<ProviderDiagnosticsResult | { code: string }>(
+        `${pluginId}.diagnostics`, { operation },
+      );
+      if (!stillCurrent()) return;
+      if ("code" in result && result.code === "access_unavailable") {
+        supported = false;
+        message.textContent = "Provider diagnostics aren’t available on this Gateway.";
+      } else if ("operation" in result && result.operation === "status" && operation === "status") {
+        qdrant.textContent = describe(result.qdrant);
+        ollama.textContent = describe(result.ollama);
+        message.textContent = "Provider status updated.";
+      } else if ("operation" in result && result.operation === "embedding" && operation === "embedding") {
+        embedding.textContent = result.ready
+          ? `Ready (${result.dimensions} dimensions, ${result.latencyMs} ms)`
+          : "Ollama couldn’t produce a valid embedding.";
+        message.textContent = "Embedding test complete.";
+      } else {
+        message.textContent = "Couldn’t read the diagnostics response. Try again.";
+      }
+    } catch (error) {
+      if (!stillCurrent()) return;
+      supported = !(error instanceof Error && error.message === `unknown method: ${pluginId}.diagnostics`);
+      message.textContent = supported
+        ? "Couldn’t run diagnostics. Check your Gateway access and try again."
+        : "Provider diagnostics aren’t available on this Gateway.";
+    } finally {
+      if (stillCurrent()) {
+        pending = false;
+        update();
+      }
+    }
+  }
+
+  refresh.addEventListener("click", () => void check("status"), { signal: lifetime });
+  test.addEventListener("click", () => void check("embedding"), { signal: lifetime });
+  return { section, update };
 }
 
 const mount: ControlUiView = (container, { host, signal }) => {
@@ -60,10 +157,11 @@ const mount: ControlUiView = (container, { host, signal }) => {
   const body = element("div");
   body.className = "forge-memory-body";
   body.append(results, preview);
-  root.append(heading, form, status, body);
+  const lifetime = new AbortController();
+  const diagnostics = createDiagnostics(host, signal, lifetime.signal);
+  root.append(heading, diagnostics.section, form, status, body);
   container.append(root);
 
-  const lifetime = new AbortController();
   const events = { signal: lifetime.signal };
   let searchGeneration = 0;
   let previewGeneration = 0;
@@ -90,6 +188,7 @@ const mount: ControlUiView = (container, { host, signal }) => {
 
   function updateAccess() {
     if (signal.aborted || lifetime.signal.aborted) return;
+    diagnostics.update();
     const previousAgent = agentId;
     const previouslyAvailable = available;
     const rows = host.agents.rows;

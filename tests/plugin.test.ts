@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import plugin from "../src/index.js";
 
-const fixtures = vi.hoisted(() => ({ search: vi.fn(), get: vi.fn(), close: vi.fn(), store: vi.fn(), getById: vi.fn(), softDelete: vi.fn(), count: vi.fn(), scroll: vi.fn(), upsert: vi.fn(), embed: vi.fn(), findBySupersedesId: vi.fn(), retrieve: vi.fn(), findByContentHash: vi.fn() }));
-vi.mock("../src/qdrant.js", () => ({ createQdrantClient: () => ({ raw: { count: fixtures.count, scroll: fixtures.scroll, retrieve: fixtures.retrieve }, targetCollection: "owned" }), bootstrapCollection: async () => ({}) }));
+const fixtures = vi.hoisted(() => ({ search: vi.fn(), get: vi.fn(), close: vi.fn(), store: vi.fn(), getById: vi.fn(), softDelete: vi.fn(), count: vi.fn(), scroll: vi.fn(), upsert: vi.fn(), embed: vi.fn(), ping: vi.fn(), qdrantProbe: vi.fn(), findBySupersedesId: vi.fn(), retrieve: vi.fn(), findByContentHash: vi.fn() }));
+vi.mock("../src/qdrant.js", () => ({ createQdrantClient: () => ({ raw: { count: fixtures.count, scroll: fixtures.scroll, retrieve: fixtures.retrieve }, targetCollection: "owned" }), bootstrapCollection: async () => ({}), probeQdrant: fixtures.qdrantProbe }));
 vi.mock("../src/vectors.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/vectors.js")>(),
   createVectorOps: () => ({
@@ -13,7 +13,7 @@ vi.mock("../src/vectors.js", async (importOriginal) => ({
     findByContentHash: fixtures.findByContentHash,
   }),
 }));
-vi.mock("../src/embeddings.js", () => ({ OllamaEmbeddingProvider: class { embed = fixtures.embed; } }));
+vi.mock("../src/embeddings.js", () => ({ OllamaEmbeddingProvider: class { embed = fixtures.embed; ping = fixtures.ping; dimensions = 4096; } }));
 vi.mock("../src/provider-backend.js", () => ({ createProviderBackend: () => ({}) }));
 vi.mock("../src/store.js", () => ({ executeStore: fixtures.store }));
 vi.mock("../src/provider.js", () => ({ createProviderRuntime: () => ({ open: async ({ context }: any) => {
@@ -447,10 +447,10 @@ describe("Forge export authorization", () => {
 describe("Forge admin import", () => {
   const point = { id: 4, payload: { namespace, text: "Legacy decision" } };
 
-  it("registers only an admin Gateway method and fails closed without the host fence", async () => {
+  it("registers import as an admin Gateway method and fails closed without the host fence", async () => {
     const { tools, registerGatewayMethod } = setup();
     expect(tools.has("forge_memory_import")).toBe(false);
-    expect(registerGatewayMethod).toHaveBeenCalledExactlyOnceWith(
+    expect(registerGatewayMethod).toHaveBeenCalledWith(
       "memory-qdrant-forge.import", expect.any(Function),
       { scope: "operator.admin", profileAccess: "required" },
     );
@@ -496,5 +496,60 @@ describe("Forge admin import", () => {
     await expect(importMemory({ params: { dryRun: false }, assertHandlerCurrent }))
       .rejects.toThrow("revoked");
     expect(fixtures.upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("Forge provider diagnostics", () => {
+  function diagnostics() {
+    const { registerGatewayMethod } = setup();
+    const [, handler, options] = registerGatewayMethod.mock.calls.find(([name]) =>
+      name === "memory-qdrant-forge.diagnostics")!;
+    expect(options).toEqual({ scope: "operator.read", profileAccess: "required" });
+    return handler;
+  }
+
+  it("checks both providers without embedding or returning raw service errors", async () => {
+    fixtures.embed.mockClear();
+    fixtures.qdrantProbe.mockResolvedValue({ ok: true, latencyMs: 2, version: "internal" });
+    fixtures.ping.mockResolvedValue({ ok: false, latencyMs: 3, error: "private endpoint" });
+    expect(await diagnostics()({ params: { operation: "status" }, assertHandlerCurrent: vi.fn() }))
+      .toEqual({
+        operation: "status",
+        qdrant: { reachable: true, latencyMs: 2 },
+        ollama: { reachable: false, latencyMs: 3 },
+      });
+    expect(fixtures.embed).not.toHaveBeenCalled();
+  });
+
+  it("only embeds fixed test text and rejects missing authority or caller-supplied data", async () => {
+    fixtures.embed.mockReset().mockResolvedValue({ vectors: [[1, 2, 3]], latencyMs: 5 });
+    const check = diagnostics();
+    const assertHandlerCurrent = vi.fn();
+    expect(await check({ params: { operation: "embedding" } })).toEqual({
+      ok: false, code: "access_unavailable",
+    });
+    expect(await check({
+      params: { operation: "embedding", input: "user data" }, assertHandlerCurrent,
+    })).toEqual({ ok: false, code: "invalid_input" });
+    expect(fixtures.embed).not.toHaveBeenCalled();
+    expect(await check({ params: { operation: "embedding" }, assertHandlerCurrent }))
+      .toEqual({ operation: "embedding", ready: true, dimensions: 4096, latencyMs: 5 });
+    expect(fixtures.embed).toHaveBeenCalledExactlyOnceWith({ input: "Memory Forge readiness check" });
+  });
+
+  it("shares a pending embed while verifying authority separately for each caller", async () => {
+    const pending = Promise.withResolvers<unknown>();
+    fixtures.embed.mockReset().mockReturnValue(pending.promise);
+    const check = diagnostics();
+    const revoked = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
+      throw new Error("revoked");
+    });
+    const params = { operation: "embedding" };
+    const revokedResult = expect(check({ params, assertHandlerCurrent: revoked })).rejects.toThrow("revoked");
+    const current = check({ params, assertHandlerCurrent: vi.fn() });
+    pending.reject(new Error("private backend error"));
+    await revokedResult;
+    expect(await current).toEqual({ operation: "embedding", ready: false });
+    expect(fixtures.embed).toHaveBeenCalledOnce();
   });
 });

@@ -7,6 +7,18 @@
 }
 
 .forge-memory-page h1 { margin: 0 0 1.25rem; font-size: clamp(1.5rem, 3vw, 2.25rem); }
+.forge-memory-diagnostics {
+  margin-block-end: 1.25rem;
+  padding: 1rem;
+  border: 1px solid var(--forge-border);
+  border-radius: 0.65rem;
+}
+.forge-memory-diagnostics h2 { margin: 0 0 0.65rem; font-size: 1.1rem; }
+.forge-memory-diagnostics > div { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.forge-memory-diagnostics dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.4rem 1rem; margin-bottom: 0; }
+.forge-memory-diagnostics dd { margin: 0; }
+.forge-memory-diagnostics p { margin-bottom: 0; }
+.forge-memory-diagnostics p:empty { display: none; }
 .forge-memory-page form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
 .forge-memory-page label { display: grid; gap: 0.4rem; }
 .forge-memory-page label:nth-child(2) { flex: 1 1 17rem; }

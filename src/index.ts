@@ -18,7 +18,14 @@ import {
   type BootstrapResult,
 } from "./qdrant.js";
 import { OllamaEmbeddingProvider, type EmbeddingProvider } from "./embeddings.js";
-import { buildMemoryStatus, PLUGIN_VERSION, type MemoryStatus } from "./status.js";
+import {
+  buildMemoryStatus,
+  checkProviders,
+  PLUGIN_VERSION,
+  testEmbedding,
+  type MemoryStatus,
+  type ProviderDiagnosticsResult,
+} from "./status.js";
 import { createVectorOps, type VectorOps } from "./vectors.js";
 import { executeStore } from "./store.js";
 import {
@@ -43,6 +50,8 @@ const AdminImportInputSchema = z.object({
   maxRecords: z.number().int().min(1).max(10_000).optional(),
   dryRun: z.boolean().default(true),
 }).strict();
+
+const DiagnosticsInputSchema = z.strictObject({ operation: z.enum(["status", "embedding"]) });
 
 /* -------------------------------------------------------------------------- */
 /* Plugin API contract (subset we use)                                        */
@@ -99,7 +108,7 @@ interface PluginApi {
       params: Record<string, unknown>;
       assertHandlerCurrent?: () => void;
     }) => Promise<unknown>,
-    options: { scope: "operator.admin"; profileAccess: "required" },
+    options: { scope: "operator.admin" | "operator.read"; profileAccess: "required" },
   ) => void;
   on?: (hookName: "before_prompt_build", handler: BeforePromptBuild) => void;
 }
@@ -321,6 +330,27 @@ const plugin = {
         return result;
       },
       { scope: "operator.admin", profileAccess: "required" },
+    );
+
+    let pendingEmbeddingTest: Promise<ProviderDiagnosticsResult> | undefined;
+    api.registerGatewayMethod?.(
+      `${PLUGIN_ID}.diagnostics`,
+      async ({ params, assertHandlerCurrent }) => {
+        if (!assertHandlerCurrent) return { ok: false, code: "access_unavailable" };
+        assertHandlerCurrent();
+
+        const input = DiagnosticsInputSchema.safeParse(params);
+        if (!input.success) return { ok: false, code: "invalid_input" };
+
+        const result = await (input.data.operation === "status"
+          ? checkProviders(qdrant, embedding)
+          : pendingEmbeddingTest ??= testEmbedding(embedding).finally(() => {
+            pendingEmbeddingTest = undefined;
+          }));
+        assertHandlerCurrent();
+        return result;
+      },
+      { scope: "operator.read", profileAccess: "required" },
     );
 
     // Background bootstrap. Best-effort — failures are surfaced via

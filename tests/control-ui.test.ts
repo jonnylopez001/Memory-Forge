@@ -90,3 +90,51 @@ it("never submits a search after read access is lost", () => {
   expect(container.textContent).toContain("requires Gateway read access");
   mounted.dispose();
 });
+
+function button(container: HTMLElement, label: string) {
+  return Array.from(container.querySelectorAll("button")).find((item) => item.textContent === label)!;
+}
+
+it("checks Qdrant and Ollama separately from the explicit embedding test", async () => {
+  const { container, request, mounted } = setup();
+  request.mockResolvedValueOnce({
+    operation: "status",
+    qdrant: { reachable: true, latencyMs: 2 },
+    ollama: { reachable: true, latencyMs: 3 },
+  }).mockResolvedValueOnce({ operation: "embedding", ready: false });
+  button(container, "Check providers").click();
+  await vi.waitFor(() => expect(container.textContent).toContain("Reachable (3 ms)"));
+  expect(request.mock.calls).toEqual([[providerId + ".diagnostics", { operation: "status" }]]);
+  expect(container.textContent).toContain("Not tested");
+  button(container, "Test embeddings").click();
+  await vi.waitFor(() => expect(container.textContent).toContain("couldn’t produce a valid embedding"));
+  expect(request.mock.calls[1]).toEqual([providerId + ".diagnostics", { operation: "embedding" }]);
+  mounted.dispose();
+});
+
+it("keeps search working when an older Gateway lacks the diagnostics RPC", async () => {
+  const { container, request, submit, mounted } = setup();
+  request.mockRejectedValueOnce(new Error("unknown method: " + providerId + ".diagnostics"))
+    .mockResolvedValueOnce({ ...envelope, hits: [hit] });
+  button(container, "Check providers").click();
+  await vi.waitFor(() => expect(container.textContent).toContain("diagnostics aren’t available"));
+  expect(button(container, "Test embeddings").disabled).toBe(true);
+  submit();
+  await vi.waitFor(() => expect(container.querySelector("li")?.textContent).toBe(hit.excerpt));
+  mounted.dispose();
+});
+
+it("drops diagnostics results after read access is lost", async () => {
+  const { container, request, connection, refresh, mounted } = setup();
+  const pending = Promise.withResolvers<unknown>();
+  request.mockReturnValueOnce(pending.promise);
+  button(container, "Test embeddings").click();
+  connection.canRead = false;
+  refresh();
+  pending.resolve({ operation: "embedding", ready: true, dimensions: 4096, latencyMs: 10 });
+  await pending.promise;
+  expect(button(container, "Check providers").disabled).toBe(true);
+  expect(container.textContent).toContain("Not tested");
+  expect(container.textContent).not.toContain("4096 dimensions");
+  mounted.dispose();
+});
