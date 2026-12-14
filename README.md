@@ -10,7 +10,7 @@ Gateway plugin load, provider health, and live memory search passed. Forge **202
 and requires HTTPS for remote embedding endpoints. Correction **2026.12.7-1**
 screens imported metadata and sanitizes older records when tools return them.
 Forge **2026.12.9** targets OpenClaw **2026.12.9**.
-The **2026.12.11-alpha.3** preview targets OpenClaw **2026.12.11**.
+Forge **2026.12.11** targets OpenClaw **2026.12.11**.
 
 ## Install and configure
 
@@ -24,7 +24,7 @@ Build a local tarball from this checkout and install it on the Gateway host.
 npm ci --legacy-peer-deps
 npm run build
 npm pack
-openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.11-alpha.3.tgz
+openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.11.tgz
 ```
 
 Open **Memory Forge** from the Control UI’s **Pages** menu. Select an agent, search, and open a result to read the record. Use **Check providers** to check Qdrant and Ollama reachability and **Test embeddings** to verify that Ollama can generate a vector of the configured size. Forge must own the memory slot, and each agent you search needs a configured `providerOwnerNamespaces` entry. Open the Control UI from its Gateway over HTTPS or browser-trusted loopback.
