@@ -47,6 +47,20 @@ documents — those live only in the archive.
 4. Publish to ClawHub as `@jonnylopez001/memory-forge`, then promote the
    branch to a `release/*` branch and tag.
 
+## Remotes and tracking
+
+In the working clone (NAS: `JDLLXDSK00/Projects/openclaw-memory-qdrant-forge`):
+
+| Remote | Points at | Role |
+|---|---|---|
+| `gitea` | this repo (HTTPS) | **The playground.** `main` tracks `gitea/main`, so a bare `git push` lands here — never on the public GitHub repo by accident. |
+| `origin` | `github.com/jonnylopez001/Memory-Forge` | The published upstream. Push to it **explicitly**: `git push origin main`. |
+
+Authentication for `gitea` uses a git credential helper that reads the Gitea
+MCP token for the `openclaw_zatch` account from
+`~/.openclaw/env.d/gitea-mcp-zatch.token` — no token is copied into any
+credential file or URL.
+
 ## Remote
 
 ```bash
