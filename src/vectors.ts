@@ -137,7 +137,7 @@ export function buildNamespaceFilter(
 
 export type VectorOps = {
   upsert(record: MemoryRecord): Promise<void>;
-  findByContentHash(namespace: string, contentHash: string): Promise<MemoryRecord | null>;
+  findByContentHash(namespace: string, contentHash: string, excludeId?: string): Promise<MemoryRecord | null>;
   searchByVector(
     namespace: string,
     vector: number[],
@@ -163,7 +163,7 @@ export function createVectorOps(handle: QdrantHandle): VectorOps {
   const collection = handle.targetCollection;
 
   return {
-    async findByContentHash(namespace, contentHash) {
+    async findByContentHash(namespace, contentHash, excludeId) {
       try {
         const response = await client.scroll(collection, {
           filter: {
@@ -171,6 +171,7 @@ export function createVectorOps(handle: QdrantHandle): VectorOps {
               buildNamespaceFilter(namespace),
               { key: "contentHash", match: { value: contentHash } },
             ],
+            ...(excludeId ? { must_not: [{ has_id: [excludeId] }] } : {}),
           },
           limit: 1,
           with_payload: true,
@@ -297,7 +298,7 @@ export function createVectorOps(handle: QdrantHandle): VectorOps {
         const response = await client.scroll(collection, {
           filter: {
             must: [
-              buildNamespaceFilter(namespace),
+              buildNamespaceFilter(namespace, { excludeDeleted: false }),
               { key: "supersedesId", match: { value: supersededId } },
             ],
           },

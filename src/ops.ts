@@ -280,6 +280,7 @@ export async function executeGet(
   // predecessor; we still surface the head in that case.
   const chain: string[] = [];
   let current = start;
+  let truncated = false;
   for (let depth = 0; depth < MAX_CHAIN_DEPTH; depth += 1) {
     if (current.deletedAt) {
       chain.push(current.id);
@@ -288,8 +289,11 @@ export async function executeGet(
     if (!successor) break;
     chain.push(current.id);
     current = successor;
+    if (depth === MAX_CHAIN_DEPTH - 1) {
+      truncated = true;
+    }
   }
-  if (current.deletedAt && chain.length >= MAX_CHAIN_DEPTH) {
+  if (truncated) {
     return {
       ok: false,
       code: "not_found",
@@ -361,27 +365,37 @@ export async function executeForget(
     throw err;
   }
 
-  const deleted: string[] = [];
-  const missing: string[] = [];
+  // Per-id lookups and soft-deletes are independent, so dispatch them
+  // concurrently instead of round-tripping one id at a time.
   const at = new Date().toISOString();
-  for (const id of input.ids) {
-    const existing = await deps.vectors.getById(namespace, id);
-    if (!existing) {
-      missing.push(id);
-      continue;
-    }
-    try {
-      await deps.vectors.softDelete(namespace, id, at);
-      deleted.push(id);
-    } catch (err) {
-      return {
-        ok: false,
-        code: "forget_failed",
-        message: `${id}: ${err instanceof Error ? err.message : String(err)}`,
-      };
-    }
+  const outcomes = await Promise.all(
+    input.ids.map(async (id) => {
+      const existing = await deps.vectors.getById(namespace, id);
+      if (!existing) {
+        return { id, kind: "missing" as const };
+      }
+      try {
+        await deps.vectors.softDelete(namespace, id, at);
+        return { id, kind: "deleted" as const };
+      } catch (err) {
+        return {
+          id,
+          kind: "error" as const,
+          message: `${id}: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }),
+  );
+  const firstError = outcomes.find((o) => o.kind === "error");
+  if (firstError && firstError.kind === "error") {
+    return { ok: false, code: "forget_failed", message: firstError.message };
   }
-  return { ok: true, namespace, deleted, missing };
+  return {
+    ok: true,
+    namespace,
+    deleted: outcomes.filter((o) => o.kind === "deleted").map((o) => o.id),
+    missing: outcomes.filter((o) => o.kind === "missing").map((o) => o.id),
+  };
 }
 
 /* -------------------------------------------------------------------------- */

@@ -1,5 +1,5 @@
 /** Fail-closed building block for mapping a host-minted audience to Forge data.
- * This is not yet wired to the public tools or provider runtime. */
+ * Wired into the provider runtime's session-authority branch (see provider.ts). */
 import { parseNamespace } from "./namespace.js";
 
 export type ForgeAudience =

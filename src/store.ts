@@ -283,6 +283,7 @@ export async function executeStore(
       const others = await deps.vectors.findByContentHash(
         namespace,
         contentHash,
+        record.id,
       );
       if (others && others.id !== record.id) {
         // Best-effort cleanup of the losing record. If the delete

@@ -313,25 +313,6 @@ function extractVersion(list: CollectionsResponse): string | undefined {
   return typeof maybeVersion === "string" ? maybeVersion : undefined;
 }
 
-async function withTimeout<T>(
-  p: Promise<T>,
-  ms: number,
-  operation: string,
-): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new QdrantError(operation, `timeout after ${ms}ms`)),
-      ms,
-    );
-  });
-  try {
-    return await Promise.race([p, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 async function safe<T>(fn: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
   try {
     const value = await fn();

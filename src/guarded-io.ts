@@ -7,7 +7,7 @@ export function guardedVectors(vectors: VectorOps, namespace: string, guard: () 
   return {
     async upsert(record) { check(record.namespace); onWriteDispatch(); await vectors.upsert(record); },
     async softDelete(ns, id, at) { check(ns); onWriteDispatch(); await vectors.softDelete(ns, id, at); },
-    async findByContentHash(ns, hash) { check(ns); const result = await vectors.findByContentHash(ns, hash); guard(); return result; },
+    async findByContentHash(ns, hash, excludeId) { check(ns); const result = await vectors.findByContentHash(ns, hash, excludeId); guard(); return result; },
     async searchByVector(ns, vector, options) { check(ns); const result = await vectors.searchByVector(ns, vector, options); guard(); return result; },
     async getById(...args) {
       check(args[0]);

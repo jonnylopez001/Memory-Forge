@@ -255,39 +255,43 @@ async function searchReadOnlySources(
   vector: number[],
   opts: SearchOpts,
 ): Promise<RecallHit[]> {
-  const out: RecallHit[] = [];
-  for (const sourceName of deps.config.readOnlySources) {
-    try {
-      const response = await deps.qdrantClient.query(sourceName, {
-        query: { nearest: vector },
-        limit: opts.limit,
-        score_threshold: opts.minimumScore,
-        filter: buildNamespaceFilter(namespace),
-        with_payload: true,
-        with_vector: true,
-      });
-      for (const hit of response.points) {
-        const id = String(hit.id);
-        const vec = (hit.vector as number[] | undefined) ?? [];
-        // Require compatible payload namespaces as well as embeddings.
-        // Unscoped legacy records need an explicit importer/adapter first.
-        const payload = (hit.payload ?? {}) as Record<string, unknown>;
-        const record = pointToRecord(id, vec, payload);
-        out.push({
-          source: "external-readonly",
-          collection: sourceName,
-          record,
-          score: Number(hit.score ?? 0),
-          truncated: false,
+  // Each source is an independent read against its own collection, so
+  // fan them out concurrently rather than paying N sequential round-trips.
+  const perSource = await Promise.all(
+    deps.config.readOnlySources.map(async (sourceName): Promise<RecallHit[]> => {
+      try {
+        const response = await deps.qdrantClient.query(sourceName, {
+          query: { nearest: vector },
+          limit: opts.limit,
+          score_threshold: opts.minimumScore,
+          filter: buildNamespaceFilter(namespace),
+          with_payload: true,
+          with_vector: true,
         });
+        return response.points.map((hit) => {
+          const id = String(hit.id);
+          const vec = (hit.vector as number[] | undefined) ?? [];
+          // Require compatible payload namespaces as well as embeddings.
+          // Unscoped legacy records need an explicit importer/adapter first.
+          const payload = (hit.payload ?? {}) as Record<string, unknown>;
+          const record = pointToRecord(id, vec, payload);
+          return {
+            source: "external-readonly" as const,
+            collection: sourceName,
+            record,
+            score: Number(hit.score ?? 0),
+            truncated: false,
+          };
+        });
+      } catch {
+        // External source failure is non-fatal — one bad collection
+        // shouldn't kill the whole recall. Errors are visible via the
+        // memory_status tool.
+        return [];
       }
-    } catch {
-      // External source failure is non-fatal — one bad collection
-      // shouldn't kill the whole recall. Errors are visible via the
-      // memory_status tool.
-    }
-  }
-  return out;
+    }),
+  );
+  return perSource.flat();
 }
 
 /* -------------------------------------------------------------------------- */
