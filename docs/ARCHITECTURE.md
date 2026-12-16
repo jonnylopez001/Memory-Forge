@@ -19,6 +19,7 @@ The plugin **reads** from selected existing memory-core collections but **never 
 - **Own collection:** `openclaw_memory_forge_v1` (versioned)
 - **Live alias:** `openclaw_memory_forge_active` (all normal vector operations use this alias; bootstrap manages the concrete versioned collection). Restored on the moved server 2026-09-30 after read-only verification of the 4,027-point collection.
 - **Migration strategy:** create new versioned collection → re-embed / import → validate → swap alias → keep the old collection until the rollback window expires.
+- **Quantization:** `qdrant.quantization` (`"none"` default, `"scalar"`, or `"binary"`) is applied only when the owned collection is first created by `bootstrapCollection`. `"scalar"` (int8) is the recommended default for high-dimensional embeddings (~4x memory reduction, minimal accuracy loss); `"binary"` trades more accuracy for ~32x reduction. Changing this setting after the collection exists has no effect — it requires the migration strategy above.
 
 ## Embeddings
 
@@ -112,7 +113,7 @@ a verified profile. It previews by default and imports only configured sources.
 ## Ranking pipeline (Phase 4)
 
 `forge_memory_recall` orders results per bucket (owned / external-readonly) in
-three steps (`src/ranking.ts`):
+four steps (`src/ranking.ts`):
 
 1. **Dense** — Qdrant cosine similarity over the namespace-filtered search
    (`minimumScore` threshold applied at the database).
@@ -121,7 +122,12 @@ three steps (`src/ranking.ts`):
    raw dense cosine at `retrieval.lexicalWeight` (default `0.3`).
    Recovers exact-keyword matches that dense embeddings underscore
    without needing sparse-vector infrastructure in Qdrant.
-3. **MMR** — maximal marginal relevance over the record embeddings
+3. **Recency decay** — opt-in exponential decay of the fused score based
+   on each record's `updatedAt` age (`retrieval.temporalHalfLifeDays`,
+   unset/disabled by default). When set, a record's contribution to
+   ranking halves every `temporalHalfLifeDays`, so stale memories stop
+   outranking fresher ones with similar relevance.
+4. **MMR** — maximal marginal relevance over the record embeddings
    (`retrieval.mmrLambda`, default `0.7`) so near-duplicates don't crowd
    out distinct records. Missing embeddings count as fully distinct.
 

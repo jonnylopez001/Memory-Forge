@@ -36,8 +36,42 @@ describe("loadConfig", () => {
       expect(result.value.retrieval.resultLimit).toBe(5);
       expect(result.value.legacyImport.unscopedPolicy).toBe("skip");
       expect(result.value.scoping.requireNamespace).toBe(true);
+      expect(result.value.qdrant.quantization).toBe("none");
       expect(result.secrets.qdrantApiKey).toBeNull();
     }
+  });
+
+  it("rejects an embedding provider other than ollama", () => {
+    const result = loadConfig(
+      {
+        qdrant: { url: "http://127.0.0.1:6333" },
+        embedding: {
+          provider: "openai",
+          baseUrl: "http://127.0.0.1:11434",
+          model: "qwen3-embedding:8b",
+          dimensions: 4096,
+        },
+      },
+      {},
+    );
+    expect(result.ok).toBe(false);
+  });
+
+  it("accepts a configured quantization mode", () => {
+    const result = loadConfig(
+      {
+        qdrant: { url: "http://127.0.0.1:6333", quantization: "scalar" },
+        embedding: {
+          provider: "ollama",
+          baseUrl: "http://127.0.0.1:11434",
+          model: "qwen3-embedding:8b",
+          dimensions: 4096,
+        },
+      },
+      {},
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.qdrant.quantization).toBe("scalar");
   });
 
   it("resolves the Qdrant API key from the configured env var only", () => {

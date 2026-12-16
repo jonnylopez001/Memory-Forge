@@ -10,9 +10,10 @@
  *      carry `source: "external-readonly"` + the source name so downstream
  *      consumers can apply their own trust policy).
  *   6. Apply the configured `minimumScore` per source.
- *   7. Rank each bucket: hybrid dense+lexical (BM25) scoring, then MMR
- *      diversification (see ./ranking.ts). Owned results still lead the
- *      merge — the ownership policy is unchanged.
+ *   7. Rank each bucket: hybrid dense+lexical (BM25) scoring, optional
+ *      recency decay (`retrieval.temporalHalfLifeDays`, disabled by
+ *      default), then MMR diversification (see ./ranking.ts). Owned
+ *      results still lead the merge — the ownership policy is unchanged.
  *   8. Trim to `resultLimit`, THEN truncate overly long texts to
  *      `maxInjectedChars`. Truncation happens after selection so the
  *      lexical scorer sees full text.
@@ -39,6 +40,7 @@ import {
   fuseHybrid,
   mmrSelect,
   normalize01,
+  temporalDecay,
   tokenize,
 } from "./ranking.js";
 
@@ -328,8 +330,16 @@ function orderBucket(
     settings.lexicalWeight,
   );
 
+  // Recency decay (opt-in, disabled unless temporalHalfLifeDays is set):
+  // applied after fusion so dense+lexical relevance is scaled, not replaced.
+  const decayed = fused.map(
+    (score, i) =>
+      score *
+      temporalDecay(hits[denseRanked[i]].record.updatedAt, settings.temporalHalfLifeDays),
+  );
+
   const order = mmrSelect(
-    normalize01(fused),
+    normalize01(decayed),
     // Align with the fused/relevance order above (dense-ranked), not the
     // original hits order.
     denseRanked.map((i) => hits[i].record.embedding),

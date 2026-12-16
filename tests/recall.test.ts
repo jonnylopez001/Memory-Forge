@@ -54,7 +54,7 @@ function makeEmbedding(): EmbeddingProvider {
   };
 }
 
-function buildRecord(id: string, text: string): MemoryRecord {
+function buildRecord(id: string, text: string, updatedAt = new Date().toISOString()): MemoryRecord {
   return {
     id,
     namespace: "agent=main:user=jonathan:environment=lab",
@@ -66,8 +66,8 @@ function buildRecord(id: string, text: string): MemoryRecord {
     importance: 0.5,
     confidence: 0.7,
     source: "explicit",
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    createdAt: updatedAt,
+    updatedAt,
     safety: { redacted: false, injectionRisk: "low", reviewed: false },
   };
 }
@@ -277,6 +277,56 @@ describe("executeRecall", () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.hits.map((h) => h.record.id)).toEqual(["a", "c", "b"]);
+    }
+  });
+});
+
+describe("temporal ranking decay", () => {
+  const now = Date.now();
+  const old = new Date(now - 120 * 24 * 60 * 60 * 1000).toISOString();
+  const fresh = new Date(now - 1 * 24 * 60 * 60 * 1000).toISOString();
+
+  it("is a no-op when temporalHalfLifeDays is unset (default)", async () => {
+    const vectors = makeVectors([
+      { record: buildRecord("stale", "alpha", old), score: 0.9 },
+      { record: buildRecord("recent", "alpha", fresh), score: 0.89 },
+    ]);
+    const result = await executeRecall(
+      { namespace: "agent=main:user=jonathan", query: "x" },
+      {
+        config: makeConfig(),
+        embedding: makeEmbedding(),
+        vectors,
+        qdrantClient: {} as QdrantClient,
+        ownedCollection: "openclaw_memory_forge_v1",
+      },
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.hits.map((h) => h.record.id)).toEqual(["stale", "recent"]);
+    }
+  });
+
+  it("demotes a stale record below a near-tied fresher one when enabled", async () => {
+    const vectors = makeVectors([
+      { record: buildRecord("stale", "alpha", old), score: 0.9 },
+      { record: buildRecord("recent", "alpha", fresh), score: 0.89 },
+    ]);
+    const config = makeConfig();
+    config.retrieval.temporalHalfLifeDays = 30;
+    const result = await executeRecall(
+      { namespace: "agent=main:user=jonathan", query: "x" },
+      {
+        config,
+        embedding: makeEmbedding(),
+        vectors,
+        qdrantClient: {} as QdrantClient,
+        ownedCollection: "openclaw_memory_forge_v1",
+      },
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.hits.map((h) => h.record.id)).toEqual(["recent", "stale"]);
     }
   });
 });

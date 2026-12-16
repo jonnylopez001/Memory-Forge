@@ -103,6 +103,26 @@ export function fuseHybrid(
   );
 }
 
+/* --------------------------------- recency -------------------------------- */
+
+/**
+ * Exponential recency decay: halves every `halfLifeDays` since `updatedAt`.
+ * Returns 1 (no decay) when `halfLifeDays` is unset/non-positive or
+ * `updatedAt` doesn't parse — decay is strictly opt-in and never turns a
+ * ranking failure into a crash.
+ */
+export function temporalDecay(
+  updatedAt: string,
+  halfLifeDays: number | undefined,
+  now: number = Date.now(),
+): number {
+  if (!halfLifeDays || halfLifeDays <= 0) return 1;
+  const updatedMs = Date.parse(updatedAt);
+  if (!Number.isFinite(updatedMs)) return 1;
+  const ageDays = Math.max(0, (now - updatedMs) / (24 * 60 * 60 * 1000));
+  return Math.pow(0.5, ageDays / halfLifeDays);
+}
+
 /* ---------------------------------- MMR ---------------------------------- */
 
 function cosine(a: readonly number[], b: readonly number[]): number {

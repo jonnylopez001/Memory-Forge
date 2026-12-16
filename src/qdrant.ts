@@ -183,6 +183,7 @@ export async function bootstrapCollection(
   handle: QdrantHandle,
   vectorSize: number,
   distance: Schemas["Distance"] = "Cosine",
+  quantization: PluginConfig["qdrant"]["quantization"] = "none",
 ): Promise<BootstrapResult> {
   const aliasInfo = await safe(() => handle.raw.getAliases());
   const targetName = handle.ownedCollection;
@@ -217,6 +218,7 @@ export async function bootstrapCollection(
           size: vectorSize,
           distance,
         },
+        quantization_config: buildQuantizationConfig(quantization),
       }),
     );
   }
@@ -297,6 +299,28 @@ export async function listSourceCollections(
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
+
+/**
+ * Translate the configured quantization mode into Qdrant's collection
+ * creation payload. "scalar" (int8) is the safe default recommendation for
+ * high-dimensional embeddings (~4x memory reduction, minimal accuracy
+ * loss); "binary" trades more accuracy for ~32x reduction and is only
+ * recommended at >=1024 dimensions.
+ * Reference: https://qdrant.tech/documentation/manage-data/quantization/
+ */
+function buildQuantizationConfig(
+  quantization: PluginConfig["qdrant"]["quantization"],
+): Schemas["CreateCollection"]["quantization_config"] {
+  switch (quantization) {
+    case "scalar":
+      return { scalar: { type: "int8", quantile: 0.99, always_ram: true } };
+    case "binary":
+      return { binary: { always_ram: true } };
+    case "none":
+    default:
+      return undefined;
+  }
+}
 
 function deriveCollectionFromAlias(config: PluginConfig): string {
   // Default convention: openclaw_memory_forge_active → openclaw_memory_forge_v1

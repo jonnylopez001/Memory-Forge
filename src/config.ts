@@ -24,9 +24,21 @@ export const PluginConfigSchema = z.object({
     apiKeyEnv: z.string().min(1).default("QDRANT_API_KEY"),
     collectionAlias: z.string().min(1).default("openclaw_memory_forge_active"),
     timeoutMs: z.number().int().positive().default(5000),
+    /**
+     * Quantization applied when the owned collection is first created.
+     * Only takes effect at creation time — changing this after the
+     * collection exists has no effect without an explicit migration
+     * (see docs/ARCHITECTURE.md). "scalar" (int8, ~4x memory reduction,
+     * minimal accuracy loss) is the safe default for high-dimensional
+     * embeddings; "binary" trades more accuracy for ~32x reduction and
+     * is only recommended at >=1024 dimensions.
+     */
+    quantization: z.enum(["none", "scalar", "binary"]).default("none"),
   }),
   embedding: z.object({
-    provider: z.enum(["ollama", "openai"]).default("ollama"),
+    // Only Ollama is implemented (see embeddings.ts). Widen this once an
+    // OpenAI-compatible EmbeddingProvider actually exists.
+    provider: z.enum(["ollama"]).default("ollama"),
     baseUrl: z.string().url(),
     model: z.string().min(1),
     dimensions: z.number().int().positive(),
@@ -103,6 +115,13 @@ export const PluginConfigSchema = z.object({
       lexicalWeight: z.number().min(0).max(1).default(0.3),
       /** MMR diversification lambda (0 = max diversity, 1 = max relevance). */
       mmrLambda: z.number().min(0).max(1).default(0.7),
+      /**
+       * Recency half-life, in days, applied to the fused dense+lexical
+       * score before MMR: a record's contribution halves every
+       * `temporalHalfLifeDays` since its `updatedAt`. Unset (default)
+       * disables decay entirely, preserving today's behavior.
+       */
+      temporalHalfLifeDays: z.number().positive().optional(),
     })
     .prefault({}),
   automation: z

@@ -5,6 +5,7 @@ import {
   fuseHybrid,
   mmrSelect,
   normalize01,
+  temporalDecay,
   tokenize,
 } from "../src/ranking.js";
 
@@ -116,6 +117,41 @@ function vec(...xs: number[]): number[] {
   xs.forEach((x, i) => (v[i] = x));
   return v;
 }
+
+describe("temporalDecay", () => {
+  const now = Date.parse("2026-12-16T00:00:00Z");
+
+  it("returns 1 (no decay) when halfLifeDays is unset", () => {
+    const old = new Date(now - 365 * 24 * 60 * 60 * 1000).toISOString();
+    expect(temporalDecay(old, undefined, now)).toBe(1);
+  });
+
+  it("returns 1 (no decay) when halfLifeDays is non-positive", () => {
+    const old = new Date(now - 365 * 24 * 60 * 60 * 1000).toISOString();
+    expect(temporalDecay(old, 0, now)).toBe(1);
+    expect(temporalDecay(old, -5, now)).toBe(1);
+  });
+
+  it("returns 1 for an unparseable updatedAt", () => {
+    expect(temporalDecay("not-a-date", 30, now)).toBe(1);
+  });
+
+  it("halves at exactly one half-life", () => {
+    const halfLifeAgo = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
+    expect(temporalDecay(halfLifeAgo, 30, now)).toBeCloseTo(0.5, 10);
+  });
+
+  it("decays monotonically with age", () => {
+    const recent = new Date(now - 1 * 24 * 60 * 60 * 1000).toISOString();
+    const older = new Date(now - 60 * 24 * 60 * 60 * 1000).toISOString();
+    expect(temporalDecay(recent, 30, now)).toBeGreaterThan(temporalDecay(older, 30, now));
+  });
+
+  it("treats a future updatedAt as age zero (no bonus)", () => {
+    const future = new Date(now + 10 * 24 * 60 * 60 * 1000).toISOString();
+    expect(temporalDecay(future, 30, now)).toBe(1);
+  });
+});
 
 describe("mmrSelect", () => {
   const dupA = vec(1, 0);

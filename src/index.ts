@@ -966,7 +966,12 @@ function registerAutomation(
 
 async function runBootstrap(runtime: PluginRuntime, log: PluginLogger): Promise<void> {
   try {
-    runtime.bootstrap.result = await bootstrapCollection(runtime.qdrant, runtime.config.embedding.dimensions);
+    runtime.bootstrap.result = await bootstrapCollection(
+      runtime.qdrant,
+      runtime.config.embedding.dimensions,
+      "Cosine",
+      runtime.config.qdrant.quantization,
+    );
     log.info?.("collection bootstrap complete", { result: runtime.bootstrap.result });
   } catch (err) {
     runtime.bootstrap.error = err instanceof Error ? err.message : String(err);

@@ -164,4 +164,49 @@ describe("alias-backed operations", () => {
     await getCollectionSummary(handle);
     expect(getCollection).toHaveBeenLastCalledWith("forge_active");
   });
+
+  it("creates the collection with no quantization by default", async () => {
+    const getAliases = vi.fn().mockResolvedValue({ aliases: [] });
+    const getCollection = vi.fn().mockRejectedValue(new Error("not found"));
+    const createCollection = vi.fn().mockResolvedValue(true);
+    const updateCollectionAliases = vi.fn().mockResolvedValue({});
+    const handle: QdrantHandle = {
+      raw: { getAliases, getCollection, createCollection, updateCollectionAliases },
+      url: "http://fixture",
+      hasApiKey: false,
+      targetCollection: "forge_active",
+      targetAlias: "forge_active",
+      ownedCollection: "forge_v1",
+    } as unknown as QdrantHandle;
+
+    await bootstrapCollection(handle, 4);
+    expect(createCollection).toHaveBeenCalledWith("forge_v1", {
+      vectors: { size: 4, distance: "Cosine" },
+      quantization_config: undefined,
+    });
+  });
+
+  it.each([
+    ["scalar", { scalar: { type: "int8", quantile: 0.99, always_ram: true } }],
+    ["binary", { binary: { always_ram: true } }],
+  ] as const)("creates the collection with %s quantization when configured", async (mode, expected) => {
+    const getAliases = vi.fn().mockResolvedValue({ aliases: [] });
+    const getCollection = vi.fn().mockRejectedValue(new Error("not found"));
+    const createCollection = vi.fn().mockResolvedValue(true);
+    const updateCollectionAliases = vi.fn().mockResolvedValue({});
+    const handle: QdrantHandle = {
+      raw: { getAliases, getCollection, createCollection, updateCollectionAliases },
+      url: "http://fixture",
+      hasApiKey: false,
+      targetCollection: "forge_active",
+      targetAlias: "forge_active",
+      ownedCollection: "forge_v1",
+    } as unknown as QdrantHandle;
+
+    await bootstrapCollection(handle, 4, "Cosine", mode);
+    expect(createCollection).toHaveBeenCalledWith("forge_v1", {
+      vectors: { size: 4, distance: "Cosine" },
+      quantization_config: expected,
+    });
+  });
 });

@@ -66,10 +66,16 @@ function makeFetchStub(
 
 describe("OllamaEmbeddingProvider", () => {
   it("refuses to construct when the configured provider is not ollama", () => {
+    // The schema only allows "ollama" today, so build a config the schema
+    // would reject directly — this guard exists for any config that reaches
+    // the constructor without having gone through PluginConfigSchema.
+    const config = makeConfig();
+    const unsupported = {
+      ...config,
+      embedding: { ...config.embedding, provider: "openai" },
+    } as unknown as PluginConfig;
     expect(() => {
-      new OllamaEmbeddingProvider(
-        makeConfig({ provider: "openai" } as Partial<PluginConfig["embedding"]>),
-      );
+      new OllamaEmbeddingProvider(unsupported);
     }).toThrow(EmbeddingError);
   });
 
