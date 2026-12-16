@@ -8,8 +8,8 @@ The plugin **reads** from selected existing memory-core collections but **never 
 
 ## Plugin identity
 
-- **Package:** `@jonnylopez/openclaw-memory-qdrant-forge`
-- **Plugin ID:** `memory-qdrant-forge`
+- **Package:** `@jonnylopez001/memory-forge`
+- **Plugin ID (runtimeId):** `memory-qdrant-forge`
 - **Kind:** manifest declares the exclusive `memory` kind. The runtime registers a preliminary read-only provider; do not select it for `plugins.slots.memory` until authorization, gateway integration, and migration are verified end to end.
 - **Manifest:** `openclaw.plugin.json` declares the nine `forge_memory_*` tools and a generated config schema. `package.json` declares `openclaw.extensions` plus the tested OpenClaw compatibility metadata. Tool names are prefixed to coexist with memory-core.
 
@@ -23,9 +23,9 @@ The plugin **reads** from selected existing memory-core collections but **never 
 
 ## Embeddings
 
-- **Provider:** Ollama (local) with `qwen3-embedding:8b`, 4096-dim Cosine.
+- **Provider:** Ollama (local) with `qwen3-embedding:8b`, 4096-dim Cosine. This is the only implemented provider — `embedding.provider` is a single-value `"ollama"` enum; no OpenAI (or other) adapter is wired up or configurable.
 - **Compatibility:** matches existing memory-core data exactly. Cross-collection queries have meaningful vector alignment.
-- **Adapter:** `EmbeddingProvider` interface; Ollama implementation first; OpenAI-compatible endpoint as optional fallback.
+- **Adapter:** `EmbeddingProvider` interface; a second provider would need its own implementation plus a config-schema/manifest regeneration before it could be selected.
 
 ## Read-only sources (Option C)
 
@@ -104,7 +104,7 @@ type MemoryRecord = {
 | `forge_memory_get`     | Read a record, following supersede aliases by default                |
 | `forge_memory_update`  | Update by ID or supersede                                             |
 | `forge_memory_forget`  | ID-based soft delete; query-based delete requires disambiguation     |
-| `forge_memory_export`  | Authorized namespace export; vectors excluded by default             |
+| `forge_memory_export`  | Authorized namespace export; vectors excluded by default. Capped at `maxPages`×`pageSize` (default up to 1,000,000 records) and an 8MB accumulated-response byte budget, whichever is hit first; either sets `truncated: true` and returns a resume `nextCursor`. |
 | `forge_memory_status`  | Plugin / Qdrant / embedding health, counts, last error                |
 
 The `memory-qdrant-forge.import` Gateway method requires `operator.admin` and
@@ -183,13 +183,17 @@ Per the original plan (`openclaw-independent-qdrant-memory-plugin-plan.md`):
 
 ## Local working tree
 
-`/home/openclaw/.openclaw/workspace/zatch/JDLLXDSK00/Projects/openclaw-memory-qdrant-forge/`
+`/mnt/SharePool/openclaw/JDLLXDSK00/Projects/openclaw-memory-qdrant-forge/`
 
 NAS-backed via SharePool. `node_modules/` is not committed.
 
-## Gitea remote
+## Remotes
 
-`http://10.0.0.223:30008/openclaw_zatch/openclaw-memory-qdrant-forge.git`
+See [PLAYGROUND.md](PLAYGROUND.md) for the full remote/branch/release workflow. In short:
+
+- `gitea` → `https://gitea.jdlgraphix.net/openclaw_zatch/memory-forge-playground.git` — the playground; `main` tracks `gitea/main`, so a bare `git push` lands here.
+- `origin` → `https://github.com/jonnylopez001/Memory-Forge.git` — published upstream, the source ClawHub releases are cut from. Push explicitly only.
+- A release gets a `v<version>` tag, a `release/<version>` branch, and a matching pre-release entry on both GitHub and Gitea, pushed/created on both remotes.
 
 ## Correctness review (2026-09-06)
 

@@ -1,5 +1,55 @@
 # STATUS — memory-qdrant-forge
 
+## 2026-12-16 — Bug fixes, retrieval/storage optimizations, ClawHub publish (v2026.12.13-alpha.1 → alpha.3)
+
+- **Correctness fixes:** `findBySupersedesId` now includes soft-deleted
+  successors so multi-hop `memory_get` chain walks can't silently stop at a
+  tombstoned link; post-upsert dedup lookup excludes the just-inserted
+  record's own ID so it can no longer match itself; `memory_get`'s chain-walk
+  now always surfaces truncation at `MAX_CHAIN_DEPTH` as `not_found` instead
+  of sometimes swallowing it.
+- **Optimizations:** read-only source fan-out in `recall.ts` and the
+  per-ID loop in `forget` now run in parallel (`Promise.all`) instead of
+  sequentially; removed an unused dead `withTimeout` helper in `qdrant.ts`.
+- **Retrieval:** added optional recency decay (`retrieval.temporalHalfLifeDays`,
+  disabled by default) applied between hybrid fusion and MMR — see
+  [ARCHITECTURE.md](ARCHITECTURE.md)'s ranking pipeline.
+- **Storage:** added optional Qdrant vector quantization
+  (`qdrant.quantization`: `none`/`scalar`/`binary`), applied only at
+  collection-creation time.
+- **Removed** the unimplemented `openai` embedding-provider enum value —
+  only `ollama` was ever wired up; the config schema now reflects that.
+- **Provider `candidates` capability:** scoped but not implemented — see
+  [PROVIDER_CANDIDATES_PLAN_2026-12-16.md](PROVIDER_CANDIDATES_PLAN_2026-12-16.md).
+  It requires a new owner-approval subsystem, not a quick capability flip,
+  and serving `openclaw-sessions` would reverse the existing Option C
+  read-only-sources exclusion decision.
+- **SDK/build metadata:** `openclaw.build.openclawVersion`/`pluginSdkVersion`
+  bumped `2026.12.11` → `2026.12.13` to match the live OpenClaw host; the
+  global npm `openclaw` SDK package used by `scripts/check-sdk.mjs` was
+  likewise updated from a stale `2026.12.5` to `2026.12.13` so the contract
+  check reflects the current host, not an old reference.
+- **ClawHub security-scan fixes (alpha.2 → alpha.3):** ClawHub's A.I.G scanner
+  marked `2026.12.13-alpha.2` "suspicious" over two resource-exhaustion
+  findings (no malicious intent, no privilege/credential issue):
+  - `KeyedMutex` (`store.ts`) never removed a key's chain-entry map slot
+    once its holder released, so every distinct namespace/contentHash pair
+    ever stored leaked permanently for the gateway process's lifetime.
+    Fixed: the release closure now deletes its own map entry, guarded by
+    an identity check so a queued waiter's entry is never dropped out from
+    under it.
+  - `memory_forge_export` (`ops.ts`) could accumulate up to `maxPages`(1000)
+    × `pageSize`(1000) records in memory with no aggregate size budget.
+    Fixed: an 8MB cumulative byte budget, independent of `maxPages`/
+    `pageSize`, stops mid-page and returns a resume cursor once exceeded.
+  Both fixes landed in `2026.12.13-alpha.3`.
+- **Release process:** every alpha version now gets a `v<version>` git tag,
+  a `release/<version>` branch, and a matching GitHub + Gitea pre-release
+  entry — pushed to both `gitea` and `origin` — in addition to the ClawHub
+  publish (tagged `alpha`, not `latest`). See [PLAYGROUND.md](PLAYGROUND.md).
+- Test suite grew 257 → 282 across this work; typecheck, manifest:check,
+  and full `npm test` all green at each step.
+
 ## 2026-12-10 — OpenClaw 2026.12.7 compatibility
 
 - Forge 2026.12.6 passes the SDK contract check against OpenClaw 2026.12.7.
@@ -286,7 +336,7 @@ _Last verified: 2026-09-30; local repository, SDK, manifest, and read-only Qdran
   separate plugin processes. Same-process concurrent stores are serialized.
 - Supersede is explicitly non-transactional with recoverable partial failure,
   not atomic replacement.
-- Temporal ranking decay and capture-cadence parity.
+- Capture-cadence parity. (Temporal ranking decay shipped 2026-12-16 — see above.)
 - Phase 7 markdown/wiki bridge: Forge/Qdrant remains authoritative; the Obsidian
   vault will be a derived, provenance-linked view. The adopted design references
   are `obsidian-markdown`/`obsidian-bases` from

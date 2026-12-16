@@ -44,8 +44,19 @@ documents — those live only in the archive.
    - `npm run build:ui` rewrites the `controlUi` block in
      `openclaw.plugin.json` with the new content hash — commit that too
    - commit, tag `v<version>`, and push the branch and tag
-4. Publish to ClawHub as `@jonnylopez001/memory-forge`, then promote the
-   branch to a `release/*` branch and tag.
+4. Publish to ClawHub as `@jonnylopez001/memory-forge`
+   (`clawhub package publish . --tags <channel>`; use `--tags alpha` for a
+   pre-release, not the default `latest` — `--dry-run` first to confirm the
+   resolved source/commit/version), then promote the branch to a
+   `release/*` branch and push it to both remotes.
+5. A pushed tag alone does **not** create a visible Release entry on either
+   platform — that's a separate step, needed on both remotes:
+   - GitHub: `gh release create v<version> --title "Memory Forge <version>" --prerelease --generate-notes` (drop `--prerelease` for a stable cut).
+   - Gitea: no `tea` CLI is set up here; create it via the REST API using the
+     `openclaw_zatch` publisher token (`GITEA_APP_KEY2_1` in
+     `~/.openclaw/env.d/gitea.env`) — `POST /api/v1/repos/openclaw_zatch/memory-forge-playground/releases`
+     with `tag_name`, `name`, `body`, and `"prerelease": true`. This is a
+     different credential from the git-push credential helper below.
 
 ## Remotes and tracking
 
