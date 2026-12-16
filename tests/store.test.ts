@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { executeStore } from "../src/store.js";
+import { executeStore, KeyedMutex } from "../src/store.js";
 import type { VectorOps } from "../src/vectors.js";
 import type { MemoryRecord } from "../src/schema.js";
 import type { EmbeddingProvider } from "../src/embeddings.js";
@@ -249,5 +249,50 @@ describe("durable exact deduplication", () => {
     const result = await executeStore(input, { config: makeConfig(), embedding: makeEmbedding({ fail: true }), vectors });
     expect(result).toMatchObject({ ok: false, code: "persist_failed" });
     expect(upserts).toHaveLength(0);
+  });
+});
+
+describe("KeyedMutex", () => {
+  it("drops a key's chain entry once its holder releases, with nobody queued", async () => {
+    const mutex = new KeyedMutex();
+    const release = await mutex.acquire("a");
+    expect(mutex.size).toBe(1);
+    release();
+    expect(mutex.size).toBe(0);
+  });
+
+  it("does not leak an entry per distinct key across many sequential acquisitions", async () => {
+    const mutex = new KeyedMutex();
+    for (let i = 0; i < 50; i++) {
+      const release = await mutex.acquire(`key-${i}`);
+      release();
+    }
+    expect(mutex.size).toBe(0);
+  });
+
+  it("keeps a queued acquirer's entry when an earlier holder releases first", async () => {
+    const mutex = new KeyedMutex();
+    const releaseFirst = await mutex.acquire("a");
+    const secondAcquire = mutex.acquire("a");
+    // The second acquirer is queued behind the first; releasing the first
+    // must not delete the map entry the second acquirer is chained onto.
+    releaseFirst();
+    const releaseSecond = await secondAcquire;
+    expect(mutex.size).toBe(1);
+    releaseSecond();
+    expect(mutex.size).toBe(0);
+  });
+
+  it("still serializes access to the same key after the cleanup change", async () => {
+    const mutex = new KeyedMutex();
+    const order: number[] = [];
+    const run = async (n: number) => {
+      const release = await mutex.acquire("k");
+      order.push(n);
+      await new Promise((r) => setTimeout(r, 0));
+      release();
+    };
+    await Promise.all([run(1), run(2), run(3)]);
+    expect(order).toEqual([1, 2, 3]);
   });
 });

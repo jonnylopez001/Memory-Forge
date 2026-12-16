@@ -46,19 +46,22 @@ import type { VectorOps } from "./vectors.js";
  * in one caller does not poison the next acquirer's lock; ordering
  * is what matters, not error chaining.
  */
-class KeyedMutex {
+export class KeyedMutex {
   private readonly chains = new Map<string, Promise<unknown>>();
+
+  /** Exposed for tests only, to assert the chain map doesn't grow unbounded. */
+  get size(): number {
+    return this.chains.size;
+  }
 
   async acquire(key: string): Promise<() => void> {
     const previous = this.chains.get(key) ?? Promise.resolve();
-    let release!: () => void;
+    let resolveNext!: () => void;
     const next = new Promise<void>((resolve) => {
-      release = () => resolve();
+      resolveNext = () => resolve();
     });
-    this.chains.set(
-      key,
-      previous.then(() => next),
-    );
+    const chained = previous.then(() => next);
+    this.chains.set(key, chained);
     try {
       await previous;
     } catch {
@@ -66,17 +69,14 @@ class KeyedMutex {
       // its own caller. We only care about ordering, not about
       // chaining rejections.
     }
-    return release;
-  }
-
-  release(key: string, release: () => void): void {
-    const current = this.chains.get(key);
-    if (!current) return;
-    release();
-    // The chain entry is cleaned up lazily when the next acquirer
-    // overwrites it. We do not delete it here because another
-    // acquirer may already be waiting on `current` and would
-    // observe the deletion.
+    return () => {
+      resolveNext();
+      // Only drop the entry if no later acquirer has superseded it;
+      // otherwise this would delete a newer acquirer's chain.
+      if (this.chains.get(key) === chained) {
+        this.chains.delete(key);
+      }
+    };
   }
 }
 
@@ -310,7 +310,7 @@ export async function executeStore(
       deduplicated: false,
     };
   } finally {
-    storeMutex.release(lockKey, release);
+    release();
   }
 }
 

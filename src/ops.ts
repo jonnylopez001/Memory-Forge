@@ -601,6 +601,9 @@ export async function executeUpdate(
 /* memory_export                                                              */
 /* -------------------------------------------------------------------------- */
 
+/** Safety brake on `executeExport`'s accumulated response size, independent of `maxPages`/`pageSize`. */
+const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
+
 export const ExportInputSchema = z.object({
   namespace: z.string().min(1),
   includeDeleted: z.boolean().default(false),
@@ -688,7 +691,8 @@ export async function executeExport(
     let pages = 0;
     let nextCursor: ScrollCursor | null = null;
     let truncated = false;
-    while (pages < input.maxPages) {
+    let exportedBytes = 0;
+    pageLoop: while (pages < input.maxPages) {
       deps.assertCurrent?.();
       const page = await deps.qdrantClient.scroll(deps.ownedCollection, {
         filter,
@@ -708,7 +712,18 @@ export async function executeExport(
         // defense-in-depth in case an adapter returns a foreign row or tombstone.
         if (rec.namespace !== namespace) continue;
         if (!input.includeDeleted && rec.deletedAt !== undefined) continue;
-        items.push(toMemoryToolRecord(rec));
+        const toolRecord = toMemoryToolRecord(rec);
+        // Safety brake: `maxPages`/`pageSize` alone permit up to 1,000,000
+        // records in one response. Stop and hand back a resume cursor once
+        // the accumulated payload would exceed a sane single-response budget.
+        const recordBytes = Buffer.byteLength(JSON.stringify(toolRecord), "utf8");
+        if (exportedBytes + recordBytes > MAX_EXPORT_BYTES) {
+          truncated = true;
+          nextCursor = ScrollCursorSchema.parse(p.id);
+          break pageLoop;
+        }
+        exportedBytes += recordBytes;
+        items.push(toolRecord);
       }
       // Qdrant's `next_page_offset` is `null`/`undefined` when the page
       // was short of the limit; when the page is exactly full it is

@@ -299,6 +299,38 @@ describe("memory_export correctness", () => {
     expect(result.nextCursor).toBe("33333333-3333-4333-8333-333333333333");
   });
 
+  it("stops on the accumulated byte budget and signals truncated, independent of maxPages", async () => {
+    // Each record's `text` is ~6MB; two of them exceed the 8MB export
+    // budget, so the walk must stop after the first and resume from it.
+    // (A repeated sentence, not a repeated character, so the safety
+    // scanner's injection/secret checks don't flag it and redact it away.)
+    const sentence = "The quick brown fox jumps over the lazy dog. ";
+    const bigText = sentence.repeat(Math.ceil((6 * 1024 * 1024) / sentence.length));
+    const first = makePoint("11111111-1111-4111-8111-111111111111", bigText);
+    const second = makePoint("22222222-2222-4222-8222-222222222222", bigText);
+    const { scroll, deps } = setup({
+      total: 2,
+      pages: [[first, second]],
+      maxPages: 20,
+    });
+    const result = await executeExport({ namespace }, deps);
+    expect(result).toMatchObject({
+      ok: true,
+      total: 2,
+      count: 1,
+      truncated: true,
+      hasMore: true,
+    });
+    if (!result.ok) return;
+    expect(result.items.map((it) => it.id)).toEqual([
+      "11111111-1111-4111-8111-111111111111",
+    ]);
+    expect(result.nextCursor).toBe("22222222-2222-4222-8222-222222222222");
+    // Only one page was requested even though it had room for more records
+    // and maxPages permitted further pages — the byte budget stopped it.
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects the retired `limit` field and unknown inputs", async () => {
     const { scroll, deps } = setup({ total: 0, pages: [[]] });
     expect(
