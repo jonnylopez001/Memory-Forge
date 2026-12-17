@@ -143,6 +143,39 @@ export const PluginConfigSchema = z.object({
         .optional(),
     })
     .prefault({}),
+  /**
+   * Scheduled consolidation: distills auto-captured episodes and owner
+   * transcript turns into durable records, and supersedes stale ones.
+   * Off by default. See docs/ARCHITECTURE.md "Consolidation".
+   */
+  consolidation: z
+    .object({
+      enabled: z.boolean().default(false),
+      /** Cron expression for the managed host cron job. */
+      schedule: z.string().min(1).default("30 3 * * *"),
+      timezone: z.string().min(1).optional(),
+      /** Agents to consolidate; empty means every agent in providerOwnerNamespaces. */
+      agents: z.array(z.string().min(1)).default([]),
+      /** Optional `provider/model` override for the tool-free completions. */
+      model: z.string().min(1).optional(),
+      modelTimeoutMs: z.number().int().positive().max(3_600_000).default(300_000),
+      includeTranscripts: z.boolean().default(true),
+      maxTranscriptSessions: z.number().int().positive().max(200).default(20),
+      maxTranscriptLines: z.number().int().positive().max(2000).default(200),
+      maxEpisodesPerRun: z.number().int().positive().max(1000).default(100),
+      /** Total evidence characters sent to the extraction completion. */
+      maxInputChars: z.number().int().positive().max(200_000).default(24_000),
+      maxCandidatesPerRun: z.number().int().positive().max(200).default(30),
+      /** Hard cap on records written (added + superseding) per run. */
+      maxWritesPerRun: z.number().int().positive().max(200).default(25),
+      /** Fraction of the related-record pool a run may retire (minimum 1). */
+      maxSupersedeFraction: z.number().min(0).max(1).default(0.25),
+      neighborLimit: z.number().int().positive().max(20).default(5),
+      neighborMinScore: z.number().min(0).max(1).default(0.7),
+      /** Consumed episodes expire this many days after consolidation. */
+      episodeRetentionDays: z.number().int().positive().max(3650).default(30),
+    })
+    .prefault({}),
 });
 
 /* -------------------------------------------------------------------------- */

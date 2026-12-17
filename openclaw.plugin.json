@@ -1,7 +1,7 @@
 {
   "id": "memory-qdrant-forge",
   "name": "Memory Forge (Qdrant)",
-  "version": "2026.12.17-alpha.2",
+  "version": "2026.12.17-alpha.3",
   "description": "Independent OpenClaw memory plugin backed by Qdrant and Ollama. Owns the memory slot and stores new memories in a Forge-owned Qdrant collection; can also search selected existing collections with read-only access and namespace filtering.",
   "kind": "memory",
   "categories": [
@@ -317,6 +317,107 @@
               "channelId",
               "accountId"
             ]
+          }
+        }
+      },
+      "consolidation": {
+        "default": {},
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "schedule": {
+            "default": "30 3 * * *",
+            "type": "string",
+            "minLength": 1
+          },
+          "timezone": {
+            "type": "string",
+            "minLength": 1
+          },
+          "agents": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "modelTimeoutMs": {
+            "default": 300000,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 3600000
+          },
+          "includeTranscripts": {
+            "default": true,
+            "type": "boolean"
+          },
+          "maxTranscriptSessions": {
+            "default": 20,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 200
+          },
+          "maxTranscriptLines": {
+            "default": 200,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 2000
+          },
+          "maxEpisodesPerRun": {
+            "default": 100,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1000
+          },
+          "maxInputChars": {
+            "default": 24000,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 200000
+          },
+          "maxCandidatesPerRun": {
+            "default": 30,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 200
+          },
+          "maxWritesPerRun": {
+            "default": 25,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 200
+          },
+          "maxSupersedeFraction": {
+            "default": 0.25,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "neighborLimit": {
+            "default": 5,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 20
+          },
+          "neighborMinScore": {
+            "default": 0.7,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "episodeRetentionDays": {
+            "default": 30,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 3650
           }
         }
       }

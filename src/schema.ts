@@ -31,6 +31,7 @@ export const MemorySourceSchema = z.enum([
   "explicit",
   "auto-capture",
   "import",
+  "consolidation",
 ]);
 export type MemorySource = z.infer<typeof MemorySourceSchema>;
 

@@ -1,6 +1,6 @@
 {
   "name": "@jonnylopez001/memory-forge",
-  "version": "2026.12.17-alpha.2",
+  "version": "2026.12.17-alpha.3",
   "description": "Independent OpenClaw memory plugin backed by Qdrant + Ollama. Reads from selected memory-core collections, writes to a plugin-owned collection.",
   "type": "module",
   "main": "./dist/index.js",

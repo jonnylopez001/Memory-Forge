@@ -156,6 +156,12 @@ export type VectorOps = {
     supersededId: string,
   ): Promise<MemoryRecord | null>;
   softDelete(namespace: string, id: string, at: string): Promise<void>;
+  /** Merge payload fields into one record, enforcing ID and namespace on the server. */
+  patchPayload(
+    namespace: string,
+    id: string,
+    patch: Pick<Partial<PointPayload>, "tags" | "expiresAt" | "updatedAt">,
+  ): Promise<void>;
 };
 
 export function createVectorOps(handle: QdrantHandle): VectorOps {
@@ -283,6 +289,27 @@ export function createVectorOps(handle: QdrantHandle): VectorOps {
       } catch (err) {
         throw new QdrantError(
           "delete",
+          err instanceof Error ? err.message : String(err),
+          err,
+        );
+      }
+    },
+
+    async patchPayload(namespace, id, patch) {
+      try {
+        await client.setPayload(collection, {
+          wait: true,
+          payload: patch,
+          filter: {
+            must: [
+              { has_id: [id] },
+              { key: "namespace", match: { value: namespace } },
+            ],
+          },
+        });
+      } catch (err) {
+        throw new QdrantError(
+          "patchPayload",
           err instanceof Error ? err.message : String(err),
           err,
         );

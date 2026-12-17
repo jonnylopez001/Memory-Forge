@@ -43,6 +43,20 @@ import { createCaptureGate, formatRecallContext, matchesAutomationBinding,
 import { createProviderRuntime } from "./provider.js";
 import { createProviderBackend } from "./provider-backend.js";
 import { guardedEmbedding, guardedVectors } from "./guarded-io.js";
+import {
+  createEpisodeLister,
+  runConsolidation,
+  type ConsolidationReport,
+  type ConsolidationRunSummary,
+} from "./consolidation.js";
+import {
+  createConsolidationStateStore,
+  isConsolidationTrigger,
+  reconcileConsolidationCron,
+  type CronServiceLike,
+  type ReconcileStatus,
+} from "./consolidation-schedule.js";
+import { loadOwnerTranscriptLines } from "./transcripts-sdk.js";
 
 const PLUGIN_ID = "memory-qdrant-forge";
 const AdminImportInputSchema = z.object({
@@ -52,6 +66,11 @@ const AdminImportInputSchema = z.object({
 }).strict();
 
 const DiagnosticsInputSchema = z.strictObject({ operation: z.enum(["status", "embedding"]) });
+
+const AdminConsolidateInputSchema = z.strictObject({
+  agentId: z.string().min(1).optional(),
+  dryRun: z.boolean().default(true),
+});
 
 /* -------------------------------------------------------------------------- */
 /* Plugin API contract (subset we use)                                        */
@@ -110,8 +129,37 @@ interface PluginApi {
     }) => Promise<unknown>,
     options: { scope: "operator.admin" | "operator.read"; profileAccess: "required" },
   ) => void;
-  on?: (hookName: "before_prompt_build", handler: BeforePromptBuild) => void;
+  on?: {
+    (hookName: "before_prompt_build", handler: BeforePromptBuild): void;
+    (
+      hookName: "before_agent_reply",
+      handler: BeforeAgentReply,
+      options: { eligibleTriggers: readonly string[] },
+    ): void;
+  };
+  registerService?: (service: {
+    id: string;
+    apiVersion: 2;
+    start(ctx: { stateDir: string; getCron?: () => CronServiceLike | null | undefined }): Promise<void>;
+    stop(): Promise<void>;
+  }) => void;
+  runtime?: {
+    subagent?: {
+      complete?: (params: {
+        agentId: string;
+        message: string;
+        extraSystemPrompt?: string;
+        model?: string;
+        timeoutMs?: number;
+      }) => Promise<{ text: string }>;
+    };
+  };
 }
+
+type BeforeAgentReply = (
+  event: { cleanedBody?: string },
+  context: { trigger?: string; agentId?: string },
+) => Promise<{ handled: boolean; reason?: string } | undefined>;
 
 type ToolContext = {
   agentId?: string;
@@ -353,6 +401,8 @@ const plugin = {
       { scope: "operator.read", profileAccess: "required" },
     );
 
+    const consolidationStatus = registerConsolidation(api, runtime, ownerNamespaceFor);
+
     // Background bootstrap. Best-effort — failures are surfaced via
     // memory_status rather than blocking plugin startup.
     void runBootstrap(runtime, log);
@@ -390,7 +440,10 @@ const plugin = {
                 embedding: runtime.embedding,
                 lastError: runtime.lastError,
               });
-              return jsonResult<MemoryStatus>(status);
+              return jsonResult<MemoryStatus & { consolidation: ConsolidationStatus }>({
+                ...status,
+                consolidation: consolidationStatus(),
+              });
             } catch (err) {
               recordRuntimeError(runtime, err);
               return textErrorResult(
@@ -957,6 +1010,142 @@ function registerAutomation(
     } catch {
       return;
     }
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Consolidation                                                              */
+/* -------------------------------------------------------------------------- */
+
+type ConsolidationStatus = {
+  enabled: boolean;
+  schedule: string;
+  cron: ReconcileStatus | "pending" | "error";
+  agents: string[];
+  lastRuns: ConsolidationRunSummary[];
+};
+
+/**
+ * Scheduled runs arrive as a host cron turn (see consolidation-schedule.ts);
+ * operators can also preview or run one through the admin Gateway method.
+ * Returns a status snapshot getter for forge_memory_status.
+ */
+function registerConsolidation(
+  api: PluginApi,
+  runtime: PluginRuntime,
+  ownerNamespaceFor: (agentId: string) => string | undefined,
+): () => ConsolidationStatus {
+  const { config } = runtime;
+  const cfg = config.consolidation;
+  const log = api.logger;
+  let stateDir: string | undefined;
+  let cronStatus: ConsolidationStatus["cron"] = "pending";
+  const lastRuns = new Map<string, ConsolidationRunSummary>();
+  const stateStore = createConsolidationStateStore(() => stateDir);
+  const listEpisodes = createEpisodeLister(runtime.qdrant.raw, runtime.qdrant.targetCollection);
+
+  const targetAgents = (): string[] =>
+    (cfg.agents.length > 0 ? cfg.agents : Object.keys(config.providerOwnerNamespaces))
+      .filter((agentId) => ownerNamespaceFor(agentId) !== undefined);
+
+  const runFor = async (agentId: string, dryRun: boolean): Promise<ConsolidationReport | { ok: false; code: string; message: string }> => {
+    const namespace = ownerNamespaceFor(agentId);
+    if (!namespace) return { ok: false, code: "access_denied", message: "agent has no owner namespace" };
+    const complete = api.runtime?.subagent?.complete;
+    if (typeof complete !== "function") {
+      return { ok: false, code: "model_unavailable", message: "host subagent completion runtime is unavailable" };
+    }
+    const report = await runConsolidation({ agentId, namespace, dryRun }, {
+      config,
+      vectors: runtime.vectors,
+      embedding: runtime.embedding,
+      listEpisodes,
+      complete: async ({ system, message }) => (await complete({
+        agentId,
+        message,
+        extraSystemPrompt: system,
+        ...(cfg.model ? { model: cfg.model } : {}),
+        timeoutMs: cfg.modelTimeoutMs,
+      })).text,
+      loadTranscripts: cfg.includeTranscripts ? loadOwnerTranscriptLines : undefined,
+      state: stateStore,
+    });
+    const { operations: _ops, rejections: _rej, transcriptNote: _note, ...summary } = report;
+    lastRuns.set(agentId, summary);
+    if (!report.ok) {
+      recordRuntimeError(runtime, `consolidation ${report.code}: ${report.message}`);
+    }
+    log.info?.(`consolidation ${dryRun ? "preview" : "run"} for ${agentId}: ` +
+      `${report.ok ? "ok" : report.code} added=${report.added} superseded=${report.superseded} ` +
+      `skipped=${report.skipped} rejected=${report.rejected} transcripts=${report.transcripts}`);
+    return report;
+  };
+
+  api.registerService?.({
+    id: `${PLUGIN_ID}-consolidation`,
+    apiVersion: 2,
+    async start(ctx) {
+      stateDir = ctx.stateDir;
+      try {
+        cronStatus = await reconcileConsolidationCron(ctx.getCron?.() ?? null, cfg, log);
+        if (cronStatus === "unavailable" && cfg.enabled) {
+          log.warn?.("consolidation is enabled but the host cron service is unavailable; only manual runs will work");
+        }
+      } catch (err) {
+        cronStatus = "error";
+        log.warn?.(`consolidation cron reconciliation failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    async stop() {
+      stateDir = undefined;
+    },
+  });
+
+  // Disabled: reconciliation removes the managed job, so no trigger turn arrives.
+  if (cfg.enabled) api.on?.(
+    "before_agent_reply",
+    async (event, context) => {
+      if (!isConsolidationTrigger(context.trigger, event.cleanedBody)) return undefined;
+      const results: string[] = [];
+      for (const agentId of targetAgents()) {
+        try {
+          const report = await runFor(agentId, false);
+          results.push(`${agentId}=${report.ok ? "ok" : report.code}`);
+        } catch (err) {
+          recordRuntimeError(runtime, err);
+          results.push(`${agentId}=error`);
+        }
+      }
+      return { handled: true, reason: `${PLUGIN_ID}: consolidation ${results.join(" ") || "no eligible agents"}` };
+    },
+    { eligibleTriggers: ["cron"] },
+  );
+
+  api.registerGatewayMethod?.(
+    `${PLUGIN_ID}.consolidate`,
+    async ({ params, assertHandlerCurrent }) => {
+      if (!assertHandlerCurrent) return { ok: false, code: "access_denied", message: "Consolidation authorization unavailable" };
+      assertHandlerCurrent();
+      const input = AdminConsolidateInputSchema.safeParse(params);
+      if (!input.success) return { ok: false, code: "invalid_input", message: input.error.message };
+      const agents = targetAgents();
+      const agentId = input.data.agentId ?? agents[0];
+      if (!agentId || !agents.includes(agentId)) {
+        return { ok: false, code: "invalid_input", message: "Select an agent with a configured owner namespace" };
+      }
+      const result = await runFor(agentId, input.data.dryRun);
+      assertHandlerCurrent();
+      return result;
+    },
+    { scope: "operator.admin", profileAccess: "required" },
+  );
+
+  return () => ({
+    enabled: cfg.enabled,
+    schedule: cfg.schedule,
+    cron: cronStatus,
+    agents: targetAgents(),
+    lastRuns: [...lastRuns.values()],
   });
 }
 

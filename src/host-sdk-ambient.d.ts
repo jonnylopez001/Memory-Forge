@@ -1,5 +1,5 @@
 /**
- * Ambient declaration for the one host plugin-sdk helper this plugin
+ * Ambient declarations for the host plugin-sdk helpers this plugin
  * dynamically imports at runtime (see transcripts-sdk.ts). `openclaw` is a
  * peer dependency, resolved by the host process that loads this plugin — it
  * is never installed in this repo's own node_modules, so a real module
@@ -16,4 +16,49 @@ declare module "openclaw/plugin-sdk/memory-host-core" {
     env?: NodeJS.ProcessEnv,
     homedir?: () => string,
   ): string;
+}
+
+/**
+ * Host-private memory session SDK (listed in the host's private-local-only
+ * subpaths). Only the fields consolidation reads are declared; the host may
+ * change this surface without notice, so every caller is guarded.
+ */
+declare module "openclaw/plugin-sdk/memory-core-host-engine-sessions" {
+  type SessionKind = "interactive" | "cron" | "heartbeat" | "subagent" | "unknown";
+  export type SessionTranscriptCorpusEntry = {
+    agentId: string;
+    sessionFile: string;
+    sessionId: string;
+    artifactKind: "active-session" | "retained-session" | "archive-artifact";
+    sessionKey?: string;
+    storePath?: string;
+    transcriptSource?: "sqlite";
+    updatedAtMs?: number;
+    generatedByDreamingNarrative?: boolean;
+    generatedByCronRun?: boolean;
+    sessionKind?: SessionKind;
+  };
+  export function listSessionTranscriptCorpusEntriesForAgent(
+    agentId: string,
+    options?: { includeRetainedSqlite?: boolean; includeContentRevision?: boolean; readOnly?: boolean },
+  ): Promise<SessionTranscriptCorpusEntry[]>;
+  export function buildSessionEntry(
+    absPath: string,
+    options?: {
+      sessionKind?: SessionKind;
+      sessionKey?: string;
+      agentId?: string;
+      sessionId?: string;
+      storePath?: string;
+      updatedAtMs?: number;
+    },
+  ): Promise<{
+    content: string;
+    messageTimestampsMs: number[];
+    lineProvenance: Array<{
+      originClass: "owner" | "agent" | "untrusted" | "system";
+      sessionKind: SessionKind;
+      observedAt: number;
+    }>;
+  } | null>;
 }

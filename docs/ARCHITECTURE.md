@@ -224,6 +224,66 @@ length bounds (`captureMinChars`/`captureMaxChars`), exact-duplicate
 suppression for the process lifetime, and an hourly rate limit
 (`maxCapturesPerHour`).
 
+## Consolidation
+
+Forge's vector-native counterpart to memory-core's dreaming (`src/consolidation.ts`,
+`src/consolidation-schedule.ts`). **Off by default** (`consolidation.enabled`).
+
+**Decision (2026-12-17):** transcript-derived content may now be persisted, reversing
+the "never persisted" stance of the `sessions` recall source — but only as distilled,
+safety-screened records that cite their evidence. Raw transcript text is still never
+written to Qdrant, embedded, or cached.
+
+**Evidence.** Per run and per agent (`consolidation.agents`, default: every agent in
+`providerOwnerNamespaces`), within the agent's owner namespace:
+
+- live `episode` records not yet tagged `forge:consolidated` (auto-capture output);
+- new owner-authored lines from the agent's interactive sessions, read through the
+  host's memory session SDK (`openclaw/plugin-sdk/memory-core-host-engine-sessions`,
+  the same API memory-core's dreaming uses — it reads the host's live store, which a
+  file scan cannot). Cron, heartbeat, subagent and dreaming transcripts are skipped,
+  and so is every line the host does not attribute to the owner (assistant, tool
+  output, other senders in group chats). Lines carrying injected
+  `<memory-recall-context>` or the trigger token are dropped so recalled memories are
+  never re-learned. Per-session checkpoints live in the plugin state dir. The SDK is
+  a host-private subpath: a refused or changed import degrades to "transcripts
+  unavailable" and the run continues on episodes alone.
+
+**Pipeline.** Two tool-free completions (`runtime.subagent.complete`, agent default
+model unless `consolidation.model` is set):
+
+1. **Extract** — evidence snippets (keys `E1..`) → candidate durable statements, each
+   citing the keys that support it. Candidates citing unknown keys, or failing secret
+   rejection / injection quarantine, are dropped.
+2. **Reconcile** — each candidate plus its nearest live, non-episode records in the
+   namespace (`neighborLimit`, `neighborMinScore`) → one operation: `add`,
+   `supersede` one related record (keys `M1..`), or `skip`. An optional merged text
+   is re-screened.
+
+**Guards (enforced in code, not by the prompt).** A supersede target must be in that
+candidate's own related set; human-reviewed records (`safety.reviewed`) are never
+retired; one target is retired at most once; writes per run are capped
+(`maxWritesPerRun`) and retirements are capped at `maxSupersedeFraction` of the
+related pool (minimum 1). Every write goes through `executeStore` (secret rejection,
+injection quarantine, exact-hash dedupe), carries `source: "consolidation"`, the
+`forge:consolidated` tag and `sourceRef: consolidation:<runId>;evidence=…`, and a
+supersede persists the replacement before soft-deleting the target — so every change
+is reversible.
+
+**After a successful apply**, consumed episodes are tagged `forge:consolidated` and
+expire after `episodeRetentionDays`; transcript checkpoints advance. A failed model
+call, a dry run, or a failed state load changes nothing. Runs for the same agent never
+overlap.
+
+**Triggers.** The host only authorizes `runtime.subagent.complete` inside a
+Gateway-bound invocation, so scheduling mirrors memory-core: a service reconciles one
+managed host cron job (`memory-qdrant-forge:consolidation`, isolated session, no
+delivery, `consolidation.schedule`), and the `before_agent_reply` hook recognizes its
+trigger token on a `cron` turn and runs consolidation instead of a model reply.
+Operators can preview or run one agent through the `memory-qdrant-forge.consolidate`
+Gateway method (`operator.admin`, `dryRun: true` by default). `forge_memory_status`
+reports the schedule, cron reconciliation state and each agent's last run.
+
 ## Safety controls (initial set)
 
 - **Reject before embedding** — passwords, API keys, tokens, private keys, certificate key material, full connection strings. Detection runs before the embedding call.

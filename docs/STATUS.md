@@ -1,5 +1,40 @@
 # STATUS — memory-qdrant-forge
 
+## 2026-12-17 — Consolidation pass (`2026.12.17-alpha.3`)
+
+- **New:** scheduled consolidation, Forge's vector-native counterpart to
+  memory-core's dreaming. Distills unconsolidated `episode` records and
+  owner-authored transcript lines into durable `fact`/`preference`/
+  `decision`/`project`/`runbook` records, and supersedes stale ones. Off by
+  default (`consolidation.enabled`). Design and guards: ARCHITECTURE.md
+  "Consolidation".
+- **New files:** `src/consolidation.ts` (engine: evidence → extract →
+  neighbors → reconcile → validate → apply), `src/consolidation-schedule.ts`
+  (managed host cron job, trigger detection, per-agent state file).
+  `src/transcripts-sdk.ts` gains `loadOwnerTranscriptLines()` over the host's
+  memory session SDK; `VectorOps` gains `patchPayload()`; the record
+  `source` enum gains `"consolidation"`.
+- **Surfaces:** admin Gateway method `memory-qdrant-forge.consolidate`
+  (`operator.admin`, previews by default), a `consolidation` block in
+  `forge_memory_status`, and the managed cron job
+  `memory-qdrant-forge:consolidation` (default `30 3 * * *`).
+- **Decision reversed:** transcript-derived content may now be persisted, but
+  only as distilled, safety-screened records with evidence provenance — raw
+  transcript text is still never written to Qdrant.
+- **Finding (affects the shipped `sessions` source):** on this host every
+  agent's `sessions/` directory holds only `.deleted.*`/`.reset.*` files
+  (2,969 files, 0 live); live transcripts are stored by the host, not as
+  `<uuid>.jsonl`. `src/sessions.ts`'s file scan therefore finds no live
+  conversations here. Consolidation reads through the host SDK instead;
+  migrating the `sessions` recall source the same way is open work.
+- **Not verified live:** no gateway restart or live run was done. The host
+  session SDK is a private-local subpath and `runtime.subagent.complete`
+  authorization from a cron turn / admin method is only verified against
+  host source, not a running gateway. A `dryRun: true` admin call is the
+  first live check.
+- Tests: 324/324 passing (27 new in `tests/consolidation.test.ts`);
+  typecheck clean; manifest schema regenerated.
+
 ## 2026-12-17 — Fix: non-blocking transcript I/O (R1, `2026.12.17-alpha.2`)
 
 - **Fixed R1** from Zatch's independent review of `963df4c`/`2b0823d`
