@@ -178,3 +178,94 @@ Safe, mechanical, no gateway involvement.
 | 2026-12-17 | Zatch | Initial document: live-state verification, item A (transcript recall) with root cause, item B (trust warning) with the correction to the earlier stale-registry note, item C (repo hygiene), item D (smaller items). |
 | 2026-12-17 | Claude (session) | Item A decided and implemented as **A1**: `src/provider.ts` now advertises `sources: ["memory", "sessions"]` and serves session hits via a new ephemeral, budget-bounded transcript scan (`src/sessions.ts`, `src/transcripts-sdk.ts`, `src/host-sdk-ambient.d.ts`), gated on a granted `conversationRecall: { scope: "same-agent-private", corpus: "sessions" }` pass. See [ARCHITECTURE.md](ARCHITECTURE.md)'s new "Cross-conversation recall" section and [STATUS.md](STATUS.md)'s 2026-12-17 entry for the full design and test coverage (297/297 passing). Not yet released — version bump, rebuild, commit, tag, and ClawHub publish are pending (git/tsx sandbox write-restriction on this checkout; commands prepared for Jonny to run). C1–C3 repo-hygiene fixes also prepared as commands, not yet confirmed landed. |
 | 2026-12-17 | Claude (session) | **Released**: item A (sessions source) and the C1–C3 repo-hygiene fixes shipped together as `2026.12.17-alpha.1`, commit [`963df4c`](https://github.com/jonnylopez001/Memory-Forge/commit/963df4c) — `TEST_FILE.txt` removed (C3), the Dec-8 audit docs committed (C2; C1's doc fix was already in the prior commit's content). Tagged and pushed to both `origin` and `gitea`, `release/2026.12.17-alpha.1` branch cut on both, GitHub + Gitea pre-releases created, and published to ClawHub under the `alpha` dist-tag. A.I.G scan: 0 findings (clean); ClawScan verdict: benign (high confidence). C4/C5 (Gitea repo admin items) remain untouched, pending Jonny's own action per the doc's existing guidance. |
+| 2026-12-17 | Zatch (review) | Read-only review of `963df4c` + `2b0823d`: 297/297 tests and a clean typecheck reproduced, no changes made. Verdict — ship as alpha, with **R1** blocking I/O on the event loop, **R2** mixed score scales across sources, **R3** sessions path skips namespace/owner authorization, **R4** lexical-only matching, **R5** publish asserted but not independently verifiable and install-by-name still resolving to the stable; plus **M1** two untracked orphans and **M2** C5 still open. |
+
+---
+
+## 8. Independent review — `963df4c` + `2b0823d` (Zatch, 2026-12-17 12:45)
+
+Read-only review of the two commits that implemented item A. **The reviewer changed nothing**:
+the working tree was clean before and after (`vitest run` → 297/297 passing across 27 files;
+`tsc --noEmit` → clean). These findings are additions to items A–D, not replacements.
+
+**Verdict:** ship as alpha. Fix **R1** before stable, decide **R3** explicitly, document **R2** and
+**R4**. The core design choice — ephemeral scan, never persisted, host-granted only — is the right one.
+
+### Verified good (checked against the host SDK, not assumed)
+
+- The plugin's `ConversationRecallContext` matches the host's type **field-for-field**
+  (`anchorSessionKey` / `scope` / `corpus`), and `resolveSessionTranscriptsDirForAgent` genuinely
+  exists in `openclaw/plugin-sdk/memory-host-core` — so the dynamic import resolves in the real host.
+- The gate is tight: session authority + `sandboxed === false` + host-granted
+  `scope: "same-agent-private"` + `corpus: "sessions"`. `corpus: "configured"` does **not** unlock
+  transcripts, and an unauthorized caller gets zero hits with the transcript directory never even
+  resolved — no filesystem or host-SDK touch on the denied path.
+- Privacy discipline: nothing persisted, embedded or cached; `.deleted.` and `.reset.` transcripts
+  excluded; the caller's own session excluded; every candidate re-screened through
+  `isSafeRecallText`; bounded to 20 files / 8 MiB / 2000 messages; SDK missing → zero hits, no throw,
+  no lying capability.
+- Tests: 297/297 pass, typecheck clean. New cases cover "no sessions without a granted pass",
+  "`configured` does not unlock", "`not_found` without a grant", "degrades to zero when the
+  resolver is unavailable", zstd transcripts, `.deleted`/`.reset`, and secret screening.
+- Hygiene: C1 (tool count now "eight"), C2 (audit docs committed), C3 (`TEST_FILE.txt` removed) —
+  and **C4 confirmed done**: the redundant `openclaw_zatch/openclaw-memory-qdrant-forge` repo no
+  longer exists.
+- Release plumbing: tag `v2026.12.17-alpha.1` and `main` are pushed to **both** `origin` (GitHub)
+  and `gitea`; local HEAD matches `gitea/main`.
+
+### Findings
+
+**R1 — Blocking I/O on the gateway event loop (medium-high).**
+`src/sessions.ts` uses `readFileSync` + `zstdDecompressSync` synchronously inside the async provider
+`search()`. The host calls that on the request path, so one cross-conversation recall stalls the whole
+event loop — up to 20 files × 8 MiB with zstd decompression. It is bounded, so this is a latency spike
+rather than a runaway, but it is the same class of defect as the blocking-HTTP-in-async-handler bug
+fixed in the NerveHub backend on 2026-12-16. *Fix:* read and decompress off the main thread, or budget
+by bytes read with an early abort.
+
+**R2 — Two score scales merged in one result list (medium).**
+Memory hits (dense cosine / BM25+MMR) and session hits (plain lexical overlap ratio) are pushed into
+the same array and sorted by `score` across sources. A 0.5 lexical overlap and a 0.5 cosine are not
+comparable, so the interleaved ordering between the two sources is arbitrary; the host-supplied
+`minScore` is applied to both scales. *Fix:* normalize per source or define a documented precedence,
+and say so in the user-facing description.
+
+**R3 — The sessions path skips namespace / owner authorization (medium).**
+`authorize()` — owner audience plus namespace canonicalization (e.g. `environment=lab`) — runs only
+in the memory branch. Transcript hits are gated solely by the host's recall grant. Defensible
+(transcripts are per-agent and host-granted), but it is an inconsistency in a plugin whose security
+story is namespace-scoped access, and it is currently undocumented. *Fix:* an explicit decision plus a
+line in ARCHITECTURE.md.
+
+**R4 — Lexical-only matching (low-medium).**
+Plain `[a-z0-9]+` token overlap — no stemming, no BM25, no embeddings — so paraphrases will not
+match and cross-conversation recall will be weaker than `forge_memory_recall`. Keeping transcripts
+out of the embedding store is a fair trade, but the description should not imply semantic recall.
+
+**R5 — "Shipped" is asserted, not independently verifiable (low).**
+The changelog below records a ClawHub publish under the `alpha` dist-tag, and the tag, branches and
+commits are verifiably pushed to GitHub and Gitea. From outside, ClawHub's package API is not readable
+anonymously (406 / HTML-only), and the public plugin page still surfaces the **2026.12.13** README
+and install snippet — i.e. install-by-name resolves to the stable, so the new `sessions` capability
+is not what `openclaw plugins install clawhub:@jonnylopez001/memory-forge` fetches until the stable
+is bumped. Worth confirming the publish from a session that can read the registry, and stating which
+dist-tag a plain install resolves to.
+
+### Minor
+
+- **M1** — `docs/SDK-REVIEW-2026-12-11.md` and `scripts/_probe.ts` are still untracked in the clone
+  (the same class of leftover as C2). `scripts/_probe.ts` looks like scratch and should probably be
+  deleted rather than committed.
+- **M2** — **C5 is still open**: both Gitea repos remain under `openclaw_zatch`, and
+  `memory-forge-beta` (the frozen archive) is now two commits plus a tag behind `playground`.
+
+### Acceptance criteria before stable
+
+- **R1** fixed and measured: a recall over the full file budget completes without a measurable
+  event-loop stall.
+- **R3** decided and documented in ARCHITECTURE.md.
+- **R2** and **R4** reflected in ARCHITECTURE.md and in the ClawHub description.
+- ClawHub publish confirmed, and the dist-tag that a plain install resolves to stated.
+- This host upgraded to the new version and the gateway restarted — the "does not support protected
+  private transcript recall" line should then disappear. **That needs Jonny's explicit OK** (gateway
+  restart) and is not part of this review.
