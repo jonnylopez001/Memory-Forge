@@ -8,10 +8,13 @@
  * trust boundary instead of copying it into a second store with its own
  * retention/access model.
  */
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
+import { zstdDecompress } from "node:zlib";
+import { promisify } from "node:util";
 import { isSafeRecallText } from "./safety.js";
+
+const zstdDecompressAsync = promisify(zstdDecompress);
 
 export type SessionTranscriptHit = {
   id: string;
@@ -38,10 +41,10 @@ type TranscriptFile = { path: string; sessionId: string; mtimeMs: number };
  * its content is still "the same conversation" from the user's point of
  * view, so it is excluded too rather than guessed at.
  */
-function listLiveTranscriptFiles(dir: string): TranscriptFile[] {
+async function listLiveTranscriptFiles(dir: string): Promise<TranscriptFile[]> {
   let names: string[];
   try {
-    names = readdirSync(dir);
+    names = await readdir(dir);
   } catch {
     return [];
   }
@@ -51,9 +54,9 @@ function listLiveTranscriptFiles(dir: string): TranscriptFile[] {
     if (!match) continue;
     const path = join(dir, name);
     try {
-      const stat = statSync(path);
-      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue;
-      files.push({ path, sessionId: match[1], mtimeMs: stat.mtimeMs });
+      const st = await stat(path);
+      if (!st.isFile() || st.size > MAX_FILE_BYTES) continue;
+      files.push({ path, sessionId: match[1], mtimeMs: st.mtimeMs });
     } catch {
       continue;
     }
@@ -61,8 +64,9 @@ function listLiveTranscriptFiles(dir: string): TranscriptFile[] {
   return files;
 }
 
-function readTranscriptLines(path: string): string[] {
-  const raw = path.endsWith(".zst") ? zstdDecompressSync(readFileSync(path)) : readFileSync(path);
+async function readTranscriptLines(path: string): Promise<string[]> {
+  const buf = await readFile(path);
+  const raw = path.endsWith(".zst") ? await zstdDecompressAsync(buf) : buf;
   return raw.toString("utf8").split("\n").filter((line) => line.trim().length > 0);
 }
 
@@ -116,15 +120,15 @@ function parseEvent(line: string): TranscriptEvent | null {
  * re-screening every candidate through the same secret/injection checks as
  * every other recall path in this plugin before it can ever be returned.
  */
-export function searchSessionTranscripts(
+export async function searchSessionTranscripts(
   transcriptsDir: string,
   query: string,
   excludeSessionId: string | undefined,
   limit: number,
-): SessionTranscriptHit[] {
+): Promise<SessionTranscriptHit[]> {
   const queryTerms = tokenize(query);
   if (queryTerms.size === 0) return [];
-  const files = listLiveTranscriptFiles(transcriptsDir)
+  const files = (await listLiveTranscriptFiles(transcriptsDir))
     .filter((f) => f.sessionId !== excludeSessionId)
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, MAX_FILES_SCANNED);
@@ -134,7 +138,7 @@ export function searchSessionTranscripts(
   outer: for (const file of files) {
     let lines: string[];
     try {
-      lines = readTranscriptLines(file.path);
+      lines = await readTranscriptLines(file.path);
     } catch {
       continue;
     }
@@ -165,16 +169,16 @@ export function searchSessionTranscripts(
 }
 
 /** Resolves one message by session+message id, for the provider's `get()` follow-up. */
-export function getSessionTranscriptMessage(
+export async function getSessionTranscriptMessage(
   transcriptsDir: string,
   sessionId: string,
   messageId: string,
-): { text: string; timestamp: string } | null {
-  const file = listLiveTranscriptFiles(transcriptsDir).find((f) => f.sessionId === sessionId);
+): Promise<{ text: string; timestamp: string } | null> {
+  const file = (await listLiveTranscriptFiles(transcriptsDir)).find((f) => f.sessionId === sessionId);
   if (!file) return null;
   let lines: string[];
   try {
-    lines = readTranscriptLines(file.path);
+    lines = await readTranscriptLines(file.path);
   } catch {
     return null;
   }

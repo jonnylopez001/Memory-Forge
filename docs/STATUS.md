@@ -1,5 +1,23 @@
 # STATUS — memory-qdrant-forge
 
+## 2026-12-17 — Fix: non-blocking transcript I/O (R1, `2026.12.17-alpha.2`)
+
+- **Fixed R1** from Zatch's independent review of `963df4c`/`2b0823d`
+  (see [NEXT_STEPS_2026-12-17.md](NEXT_STEPS_2026-12-17.md) §8): `src/sessions.ts`
+  used `readFileSync`/`zstdDecompressSync` inside the async provider
+  `search()`, so one cross-conversation recall could stall the gateway's
+  event loop for the duration of reading and decompressing up to 20
+  transcript files. Switched to `fs/promises` (`readdir`/`stat`/`readFile`)
+  and a promisified `zlib.zstdDecompress`; `searchSessionTranscripts()` and
+  `getSessionTranscriptMessage()` are now `async` and awaited from
+  `src/provider.ts`. No behavior change — same budgets, same exclusions,
+  same safety screening — purely a blocking → non-blocking conversion.
+- Reviewer's other findings (R2 mixed score scales, R3 sessions path
+  skipping namespace authorization, R4 lexical-only matching, R5 dist-tag
+  clarification) are accurate but left as documentation debt for now, not
+  addressed in this pass.
+- Tests: 297/297 still passing; typecheck clean.
+
 ## 2026-12-17 — Cross-conversation recall: `sessions` memory-search source
 
 - **Implemented item A from [NEXT_STEPS_2026-12-17.md](NEXT_STEPS_2026-12-17.md):**

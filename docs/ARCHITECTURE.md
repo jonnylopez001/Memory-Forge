@@ -166,11 +166,16 @@ trust boundary for no real benefit over a live scan.
 many sessions exist: `MAX_FILES_SCANNED` (20 most-recently-modified
 files), `MAX_FILE_BYTES` (8 MiB per file, larger files skipped), and
 `MAX_MESSAGES_SCANNED` (2000 messages total across all files, enforced
-by a labeled loop break).
+by a labeled loop break). All file I/O (`fs/promises.readdir`/`stat`/
+`readFile`) and zstd decompression (`zlib.zstdDecompress`, promisified)
+are non-blocking, so a recall pass over the full file budget doesn't
+stall the gateway's event loop — fixed in `2026.12.17-alpha.2` after an
+independent review flagged the original `readFileSync`/
+`zstdDecompressSync` calls as a blocking-I/O risk on the request path.
 
 **File selection.** Only live `<uuid>.jsonl` and `<uuid>.jsonl.zst`
-(zstd-compressed, via Node's native `zlib.zstdDecompressSync`) files are
-read. Anything suffixed `.deleted.<ts>...` or `.reset.<ts>` is excluded:
+(zstd-compressed) files are read. Anything suffixed `.deleted.<ts>...`
+or `.reset.<ts>` is excluded:
 deleted transcripts are user-discarded history and must not resurface,
 and reset transcripts are an ambiguous superseded state excluded
 conservatively rather than guessed at. The current session's own live

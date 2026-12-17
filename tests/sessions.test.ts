@@ -70,51 +70,51 @@ describe("session transcript search", () => {
     return { liveId, otherId, compressedId, deletedId, resetId, secretId };
   }
 
-  it("finds a matching message in another session and excludes the anchor session", () => {
+  it("finds a matching message in another session and excludes the anchor session", async () => {
     const { liveId, otherId } = setup();
-    const hits = searchSessionTranscripts(dir, "pizza lunch", liveId, 10);
+    const hits = await searchSessionTranscripts(dir, "pizza lunch", liveId, 10);
     expect(hits.some((h) => h.sessionId === otherId)).toBe(true);
     expect(hits.some((h) => h.sessionId === liveId)).toBe(false);
   });
 
-  it("decompresses .jsonl.zst transcripts", () => {
+  it("decompresses .jsonl.zst transcripts", async () => {
     const { compressedId } = setup();
-    const hits = searchSessionTranscripts(dir, "pizza toppings", undefined, 10);
+    const hits = await searchSessionTranscripts(dir, "pizza toppings", undefined, 10);
     expect(hits.some((h) => h.sessionId === compressedId)).toBe(true);
   });
 
-  it("excludes .deleted and .reset transcript files", () => {
+  it("excludes .deleted and .reset transcript files", async () => {
     const { deletedId, resetId } = setup();
-    const hits = searchSessionTranscripts(dir, "pizza", undefined, 50);
+    const hits = await searchSessionTranscripts(dir, "pizza", undefined, 50);
     expect(hits.some((h) => h.sessionId === deletedId)).toBe(false);
     expect(hits.some((h) => h.sessionId === resetId)).toBe(false);
   });
 
-  it("screens out secret-bearing text before it can be returned", () => {
+  it("screens out secret-bearing text before it can be returned", async () => {
     const { secretId } = setup();
-    const hits = searchSessionTranscripts(dir, "pizza order key", undefined, 50);
+    const hits = await searchSessionTranscripts(dir, "pizza order key", undefined, 50);
     expect(hits.some((h) => h.sessionId === secretId)).toBe(false);
   });
 
-  it("returns nothing for an empty or whitespace query", () => {
+  it("returns nothing for an empty or whitespace query", async () => {
     setup();
-    expect(searchSessionTranscripts(dir, "   ", undefined, 10)).toEqual([]);
+    expect(await searchSessionTranscripts(dir, "   ", undefined, 10)).toEqual([]);
   });
 
-  it("resolves a specific session message by id via getSessionTranscriptMessage", () => {
+  it("resolves a specific session message by id via getSessionTranscriptMessage", async () => {
     const { otherId } = setup();
-    const result = getSessionTranscriptMessage(dir, otherId, "m2");
+    const result = await getSessionTranscriptMessage(dir, otherId, "m2");
     expect(result?.text).toBe("let's get pizza for the team lunch");
   });
 
-  it("returns null for an unknown session or message id", () => {
+  it("returns null for an unknown session or message id", async () => {
     setup();
-    expect(getSessionTranscriptMessage(dir, "00000000-0000-4000-8000-000000000000", "m1")).toBeNull();
+    expect(await getSessionTranscriptMessage(dir, "00000000-0000-4000-8000-000000000000", "m1")).toBeNull();
     const { otherId } = setup();
-    expect(getSessionTranscriptMessage(dir, otherId, "does-not-exist")).toBeNull();
+    expect(await getSessionTranscriptMessage(dir, otherId, "does-not-exist")).toBeNull();
   });
 
-  it("returns an empty array when the directory doesn't exist", () => {
-    expect(searchSessionTranscripts("/nonexistent/forge-test-dir", "pizza", undefined, 10)).toEqual([]);
+  it("returns an empty array when the directory doesn't exist", async () => {
+    expect(await searchSessionTranscripts("/nonexistent/forge-test-dir", "pizza", undefined, 10)).toEqual([]);
   });
 });

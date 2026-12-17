@@ -141,7 +141,7 @@ export function createProviderRuntime(
             const transcriptsDir = await transcriptsDirResolver(agentId);
             if (transcriptsDir) {
               const excludeSessionId = context.authority.kind === "session" ? context.authority.sessionId : undefined;
-              const sessionHits = searchSessionTranscripts(transcriptsDir, request.query, excludeSessionId, limit);
+              const sessionHits = await searchSessionTranscripts(transcriptsDir, request.query, excludeSessionId, limit);
               current();
               for (const hit of sessionHits) {
                 if (hit.score >= minScore) {
@@ -167,7 +167,7 @@ export function createProviderRuntime(
             if (!sessionId || !messageId) return { status: "not_found" as const };
             const transcriptsDir = await transcriptsDirResolver(agentId);
             if (!transcriptsDir) return { status: "not_found" as const };
-            const message = getSessionTranscriptMessage(transcriptsDir, sessionId, messageId);
+            const message = await getSessionTranscriptMessage(transcriptsDir, sessionId, messageId);
             current();
             if (!message) return { status: "not_found" as const };
             return { status: "ok" as const, reference: { providerId, id: request.reference.id }, ...sliceLines(message.text, from, count) };
