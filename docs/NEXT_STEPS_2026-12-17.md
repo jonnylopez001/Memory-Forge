@@ -133,12 +133,14 @@ may want a gateway stop, and the gateway is never restarted without Jonny's expl
 
 Safe, mechanical, no gateway involvement.
 
-- [ ] **C1** `docs/ARCHITECTURE.md` line 14 still states the manifest declares "**nine**
+- [x] **C1** `docs/ARCHITECTURE.md` line 14 still states the manifest declares "**nine**
       `forge_memory_*` tools". The manifest declares **eight**: `forge_memory_store`, `_recall`,
-      `_get`, `_update`, `_forget`, `_list`, `_status`, `_export`.
-- [ ] **C2** `docs/ISSUES-2026-12-08.md` and `docs/TOOL_TEST_REPORT-2026-12-08.md` are **untracked**
+      `_get`, `_update`, `_forget`, `_list`, `_status`, `_export`. *(Fixed and shipped in `2026.12.17-alpha.1`.)*
+- [x] **C2** `docs/ISSUES-2026-12-08.md` and `docs/TOOL_TEST_REPORT-2026-12-08.md` are **untracked**
       in the working clone — the Dec-8 audit never reached the canonical repo. Commit them.
-- [ ] **C3** `TEST_FILE.txt` (content: "test content") is still tracked in a **public** repo. Remove it.
+      *(Committed in `2026.12.17-alpha.1`.)*
+- [x] **C3** `TEST_FILE.txt` (content: "test content") is still tracked in a **public** repo. Remove it.
+      *(Removed in `2026.12.17-alpha.1`.)*
 - [ ] **C4** The redundant Gitea repo `openclaw_zatch/openclaw-memory-qdrant-forge` (pre-consolidation
       lineage, sha1) still exists and would mislead a reader. Delete it.
 - [ ] **C5** `memory-forge-beta` and `memory-forge-playground` still live under `openclaw_zatch`.
@@ -175,3 +177,4 @@ Safe, mechanical, no gateway involvement.
 |---|---|---|
 | 2026-12-17 | Zatch | Initial document: live-state verification, item A (transcript recall) with root cause, item B (trust warning) with the correction to the earlier stale-registry note, item C (repo hygiene), item D (smaller items). |
 | 2026-12-17 | Claude (session) | Item A decided and implemented as **A1**: `src/provider.ts` now advertises `sources: ["memory", "sessions"]` and serves session hits via a new ephemeral, budget-bounded transcript scan (`src/sessions.ts`, `src/transcripts-sdk.ts`, `src/host-sdk-ambient.d.ts`), gated on a granted `conversationRecall: { scope: "same-agent-private", corpus: "sessions" }` pass. See [ARCHITECTURE.md](ARCHITECTURE.md)'s new "Cross-conversation recall" section and [STATUS.md](STATUS.md)'s 2026-12-17 entry for the full design and test coverage (297/297 passing). Not yet released — version bump, rebuild, commit, tag, and ClawHub publish are pending (git/tsx sandbox write-restriction on this checkout; commands prepared for Jonny to run). C1–C3 repo-hygiene fixes also prepared as commands, not yet confirmed landed. |
+| 2026-12-17 | Claude (session) | **Released**: item A (sessions source) and the C1–C3 repo-hygiene fixes shipped together as `2026.12.17-alpha.1`, commit [`963df4c`](https://github.com/jonnylopez001/Memory-Forge/commit/963df4c) — `TEST_FILE.txt` removed (C3), the Dec-8 audit docs committed (C2; C1's doc fix was already in the prior commit's content). Tagged and pushed to both `origin` and `gitea`, `release/2026.12.17-alpha.1` branch cut on both, GitHub + Gitea pre-releases created, and published to ClawHub under the `alpha` dist-tag. A.I.G scan: 0 findings (clean); ClawScan verdict: benign (high confidence). C4/C5 (Gitea repo admin items) remain untouched, pending Jonny's own action per the doc's existing guidance. |

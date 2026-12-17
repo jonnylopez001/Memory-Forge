@@ -32,10 +32,13 @@
   block in `tests/provider.test.ts`), full suite now 297/297 passing (up
   from 282); `npm run typecheck` and `scripts/check-sdk.mjs` both clean
   against the installed `openclaw@2026.12.13` host SDK.
-- **Not yet done:** version bump, rebuild, commit, tag, release
-  branches/entries, and ClawHub publish for this feature — pending a
-  sandbox write-access restriction on this checkout; see
-  [PLAYGROUND.md](PLAYGROUND.md) for the standing release checklist.
+- **Released:** shipped as `2026.12.17-alpha.1`, commit `963df4c` — version
+  bumped, rebuilt, committed (bundling the C1–C3 repo-hygiene fixes), tagged
+  and pushed to `origin`/`gitea`, `release/2026.12.17-alpha.1` branch cut on
+  both, GitHub + Gitea pre-releases created, and published to ClawHub under
+  the `alpha` dist-tag. A.I.G scan: 0 findings (clean); ClawScan verdict:
+  benign (high confidence). See [PLAYGROUND.md](PLAYGROUND.md) for the
+  standing release checklist this followed.
 
 ## 2026-12-16 — Bug fixes, retrieval/storage optimizations, ClawHub publish (v2026.12.13-alpha.1 → alpha.3)
 
