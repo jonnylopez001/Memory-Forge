@@ -1,5 +1,26 @@
 # STATUS — memory-qdrant-forge
 
+## 2026-12-17 — Consolidation prompt tightening (`2026.12.17-alpha.4`)
+
+- **Live check of alpha.3:** installed from ClawHub on the gateway (hot
+  reload, no restart). A `dryRun` preview for `zatch` worked end to end: the
+  host session SDK returned 195 owner lines and `runtime.subagent.complete`
+  was authorized from the admin method. It proposed 26 memories, but several
+  were transient progress notes or stale "current version / repo" claims.
+- **Extraction:** each evidence item now carries its date; the newest
+  evidence fills the `maxInputChars` budget first and is presented oldest to
+  newest; the prompt forbids progress/status notes, completed actions and
+  "what is current" claims, says newer evidence wins conflicts, and requires
+  `project` statements to begin "As of <date>,". New report field
+  `evidenceDropped`.
+- **Reconcile:** a merged text must still state one fact; duplicate evidence
+  references are removed.
+- A preview with the date + status rules (before the one-fact rule) gave 16
+  candidates, none transient, the project memory dated. Known gap: transcript
+  lines past `maxInputChars` are already behind the checkpoint, so they are
+  dropped for good; `evidenceDropped` makes that visible.
+- Tests: 325/325 passing; typecheck clean.
+
 ## 2026-12-17 — Consolidation pass (`2026.12.17-alpha.3`)
 
 - **New:** scheduled consolidation, Forge's vector-native counterpart to

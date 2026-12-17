@@ -68,6 +68,8 @@ export type ConsolidationRunSummary = {
   message?: string;
   episodes: number;
   transcriptLines: number;
+  /** Evidence left out this run: over `maxInputChars` or failed the safety screen. */
+  evidenceDropped: number;
   transcripts: "included" | "disabled" | "unavailable";
   candidates: number;
   added: number;
@@ -129,7 +131,10 @@ const EXTRACT_SYSTEM_PROMPT = [
   "text is one self-contained statement in third person (e.g. \"The owner prefers ...\"), under 300 characters.",
   "evidence lists the keys (E1, E2, ...) that directly support the statement; never cite a key that does not support it.",
   "importance and confidence are numbers from 0 to 1. tags is at most 5 short lowercase words.",
-  "Only keep information worth remembering for weeks: stable facts, preferences, decisions, project state, procedures.",
+  "Only keep information that will still be true and useful in a month: stable facts, preferences, standing decisions, procedures.",
+  "Do not record progress or status of work (in progress, partially done, improved, still broken), actions already completed, or which version, release or repository is current: these go stale. When such evidence implies a lasting rule or preference, record that rule instead.",
+  "Each evidence item has a date (YYYY-MM-DD). When items conflict, the newest wins: never emit a claim that newer evidence contradicts or replaces.",
+  'A "project" statement must begin with "As of <date>," using the date of its newest supporting evidence.',
   "Skip greetings, one-off requests, questions, speculation, and anything secret (passwords, keys, tokens).",
   'Return {"candidates": []} when nothing qualifies. No markdown fences, no commentary.',
 ].join("\n");
@@ -142,6 +147,7 @@ const RECONCILE_SYSTEM_PROMPT = [
   'action "supersede": the candidate updates or corrects exactly one related memory; target is that memory\'s key (M1, M2, ...) from the candidate\'s own related list.',
   'action "skip": a related memory already says the same thing, or the candidate is not worth storing.',
   "text is optional: for add or supersede you may return a single merged statement that combines the candidate with the target, under 300 characters.",
+  "A merged text must still state one fact; never combine unrelated facts into one memory. If the target bundles several facts, use the candidate text alone.",
   "Never supersede a memory just because it is similar; only when the candidate makes it outdated or wrong.",
   "No markdown fences, no commentary.",
 ].join("\n");
@@ -179,7 +185,7 @@ export function parseModelJson(text: string): unknown {
 /* Engine                                                                     */
 /* -------------------------------------------------------------------------- */
 
-type Evidence = { key: string; ref: string; text: string };
+type Evidence = { key: string; ref: string; text: string; date: string };
 type Candidate = z.infer<typeof ExtractedCandidateSchema> & { key: string; refs: string[] };
 type Related = { key: string; record: MemoryRecord };
 
@@ -209,6 +215,7 @@ export async function runConsolidation(
     ok: true,
     episodes: 0,
     transcriptLines: 0,
+    evidenceDropped: 0,
     transcripts: cfg.includeTranscripts && deps.loadTranscripts ? "included" : "disabled",
     candidates: 0,
     added: 0,
@@ -242,7 +249,7 @@ export async function runConsolidation(
       .filter((record) => record.namespace === input.namespace && isRecallable(record, now()));
     report.episodes = episodes.length;
 
-    let transcriptLines: Array<{ sessionId: string; text: string }> = [];
+    let transcriptLines: Array<{ sessionId: string; text: string; observedAt: number }> = [];
     if (report.transcripts === "included" && deps.loadTranscripts) {
       const batch = await deps.loadTranscripts(input.agentId, state.transcriptCheckpoints, {
         maxSessions: cfg.maxTranscriptSessions,
@@ -261,6 +268,7 @@ export async function runConsolidation(
     report.transcriptLines = transcriptLines.length;
 
     const evidence = buildEvidence(episodes, transcriptLines, cfg.maxInputChars);
+    report.evidenceDropped = episodes.length + transcriptLines.length - evidence.length;
     if (evidence.length === 0) {
       report.message = "no new evidence";
       if (!input.dryRun && nextCheckpoints) state.transcriptCheckpoints = nextCheckpoints;
@@ -272,7 +280,7 @@ export async function runConsolidation(
     try {
       extracted = ExtractResponseSchema.parse(parseModelJson(await deps.complete({
         system: EXTRACT_SYSTEM_PROMPT,
-        message: JSON.stringify({ evidence: evidence.map(({ key, text }) => ({ key, text })) }),
+        message: JSON.stringify({ evidence: evidence.map(({ key, date, text }) => ({ key, date, text })) }),
       })));
     } catch (err) {
       return await finish(fail("extract_failed", errorMessage(err)));
@@ -296,7 +304,7 @@ export async function runConsolidation(
         report.rejections.push({ reason: "unsafe_text" });
         continue;
       }
-      candidates.push({ ...parsed.data, key, refs: refs as string[] });
+      candidates.push({ ...parsed.data, key, refs: [...new Set(refs as string[])] });
     }
     report.candidates = candidates.length;
 
@@ -424,25 +432,26 @@ export async function runConsolidation(
   }
 }
 
+/** Newest evidence fills the budget first; the model then reads it oldest to newest. */
 function buildEvidence(
   episodes: MemoryRecord[],
-  transcriptLines: Array<{ sessionId: string; text: string }>,
+  transcriptLines: Array<{ sessionId: string; text: string; observedAt: number }>,
   maxChars: number,
 ): Evidence[] {
-  const items: Array<{ ref: string; text: string }> = [
-    ...episodes.map((record) => ({ ref: `record:${record.id}`, text: record.text })),
-    ...transcriptLines.map((line) => ({ ref: `session:${line.sessionId}`, text: line.text })),
-  ];
-  const evidence: Evidence[] = [];
+  const items = [
+    ...episodes.map((record) => ({ ref: `record:${record.id}`, text: record.text, at: Date.parse(record.createdAt) || 0 })),
+    ...transcriptLines.map((line) => ({ ref: `session:${line.sessionId}`, text: line.text, at: line.observedAt })),
+  ].sort((a, b) => b.at - a.at);
+  const selected: Array<Omit<Evidence, "key">> = [];
   let used = 0;
   for (const item of items) {
     const text = item.text.replace(/\s+/g, " ").trim().slice(0, MAX_EVIDENCE_CHARS);
     if (!text || !isSafeRecallText(text)) continue;
     if (used + text.length > maxChars) break;
     used += text.length;
-    evidence.push({ key: `E${evidence.length + 1}`, ref: item.ref, text });
+    selected.push({ ref: item.ref, text, date: item.at > 0 ? new Date(item.at).toISOString().slice(0, 10) : "unknown" });
   }
-  return evidence;
+  return selected.reverse().map((item, index) => ({ key: `E${index + 1}`, ...item }));
 }
 
 export function validatePlan(

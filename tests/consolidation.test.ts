@@ -269,10 +269,35 @@ describe("consolidation engine", () => {
       excludeMarkers: expect.arrayContaining([CONSOLIDATION_TRIGGER_TOKEN, "<memory-recall-context"]),
     }));
     expect(JSON.parse((complete.mock.calls[0] as unknown as [{ message: string }])[0].message)).toEqual({
-      evidence: [{ key: "E1", text: "From now on, deploy only on Fridays." }],
+      evidence: [{ key: "E1", date: "1970-01-01", text: "From now on, deploy only on Fridays." }],
     });
     expect(upsert.mock.calls[0][0].sourceRef).toBe(`consolidation:${report.runId};evidence=session:s1`);
     expect(saved().transcriptCheckpoints).toEqual({ s1: 42 });
+  });
+
+  it("fills the evidence budget newest-first and presents it oldest-first with dates", async () => {
+    const day = (d: number) => Date.parse(`2026-12-${String(d).padStart(2, "0")}T09:00:00Z`);
+    const transcripts = vi.fn(async () => ({
+      available: true as const,
+      lines: [
+        { sessionId: "s1", text: "Old: the playground repo is memory-forge-beta.", observedAt: day(10) },
+        { sessionId: "s1", text: "Mid: deploys happen on Fridays now.", observedAt: day(12) },
+        { sessionId: "s2", text: "New: memory-forge-playground is the playground.", observedAt: day(15) },
+      ],
+      checkpoints: { s1: day(12), s2: day(15) },
+    }));
+    const { deps, complete } = setup({
+      episodes: [],
+      transcripts,
+      config: makeConfig({ maxInputChars: 90 }),
+      responses: [extract([])],
+    });
+    const report = await runConsolidation({ agentId: "zatch", namespace, dryRun: true }, deps);
+    expect(JSON.parse((complete.mock.calls[0] as unknown as [{ message: string }])[0].message).evidence).toEqual([
+      { key: "E1", date: "2026-12-12", text: "Mid: deploys happen on Fridays now." },
+      { key: "E2", date: "2026-12-15", text: "New: memory-forge-playground is the playground." },
+    ]);
+    expect(report.evidenceDropped).toBe(1);
   });
 
   it("still consolidates episodes when transcripts are unavailable", async () => {
