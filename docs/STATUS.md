@@ -1,5 +1,42 @@
 # STATUS — memory-qdrant-forge
 
+## 2026-12-17 — Cross-conversation recall: `sessions` memory-search source
+
+- **Implemented item A from [NEXT_STEPS_2026-12-17.md](NEXT_STEPS_2026-12-17.md):**
+  the host's `MemorySearchSource` now includes `"sessions"` alongside
+  `"memory"` in `capabilities.sources` — closing the cross-conversation
+  "Remember" gap (previously `search()` rejected any `sources` entry other
+  than `"memory"`, so a caller could never recall anything from a different
+  conversation).
+- **New files:** `src/sessions.ts` (ephemeral lexical scan over live
+  transcript files — zstd-aware, budget-bounded, re-screened through
+  `isSafeRecallText`), `src/transcripts-sdk.ts` (the sole guarded
+  dynamic-import boundary onto the host's `openclaw` package at runtime),
+  `src/host-sdk-ambient.d.ts` (ambient type declaration satisfying `tsc`
+  for that dynamic import without requiring the peer package to be
+  physically installed in this repo).
+- **`src/provider.ts`:** widened `capabilities.sources`; added
+  `canRecallSessions()` gating on a granted
+  `conversationRecall: { scope: "same-agent-private", corpus: "sessions" }`
+  pass; `search()`/`get()` now merge session hits with memory hits (sorted
+  by score) when the source is requested and granted, and fail closed
+  (zero hits, resolver never called) otherwise. See
+  [ARCHITECTURE.md](ARCHITECTURE.md)'s new "Cross-conversation recall"
+  section for the full design (ephemeral/never-persisted, budget
+  constants, deleted/reset-file exclusion, host-SDK boundary pattern).
+- **Design decision:** an ephemeral per-query scan, not Qdrant ingestion —
+  chosen explicitly over bringing transcripts into the existing collection
+  to avoid namespacing/TTL/sync-job complexity and to keep protected
+  transcript content inside the host's own trust boundary.
+- **Tests:** 15 new cases (`tests/sessions.test.ts` + a new `describe`
+  block in `tests/provider.test.ts`), full suite now 297/297 passing (up
+  from 282); `npm run typecheck` and `scripts/check-sdk.mjs` both clean
+  against the installed `openclaw@2026.12.13` host SDK.
+- **Not yet done:** version bump, rebuild, commit, tag, release
+  branches/entries, and ClawHub publish for this feature — pending a
+  sandbox write-access restriction on this checkout; see
+  [PLAYGROUND.md](PLAYGROUND.md) for the standing release checklist.
+
 ## 2026-12-16 — Bug fixes, retrieval/storage optimizations, ClawHub publish (v2026.12.13-alpha.1 → alpha.3)
 
 - **Correctness fixes:** `findBySupersedesId` now includes soft-deleted

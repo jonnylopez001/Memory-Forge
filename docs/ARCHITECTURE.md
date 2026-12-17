@@ -11,7 +11,7 @@ The plugin **reads** from selected existing memory-core collections but **never 
 - **Package:** `@jonnylopez001/memory-forge`
 - **Plugin ID (runtimeId):** `memory-qdrant-forge`
 - **Kind:** manifest declares the exclusive `memory` kind. The runtime registers a preliminary read-only provider; do not select it for `plugins.slots.memory` until authorization, gateway integration, and migration are verified end to end.
-- **Manifest:** `openclaw.plugin.json` declares the nine `forge_memory_*` tools and a generated config schema. `package.json` declares `openclaw.extensions` plus the tested OpenClaw compatibility metadata. Tool names are prefixed to coexist with memory-core.
+- **Manifest:** `openclaw.plugin.json` declares the eight `forge_memory_*` tools (`store`, `recall`, `get`, `update`, `forget`, `list`, `status`, `export`) and a generated config schema. `package.json` declares `openclaw.extensions` plus the tested OpenClaw compatibility metadata. Tool names are prefixed to coexist with memory-core.
 
 ## Vector store
 
@@ -39,7 +39,7 @@ The plugin may query these collections for additional recall context. Every resu
 
 **Excluded:**
 
-- `openclaw-sessions`  — live session pipe; signal/noise does not justify the fan-out cost
+- `openclaw-sessions`  — Qdrant collection, live session pipe; signal/noise does not justify the fan-out cost. Unrelated to the provider's `sessions` search source below, which reads host transcript files directly, not this collection.
 - `session-archive`    — excluded by direction
 - `openclaw_memories`  — empty underscore variant
 - `shared-knowledge`   — 768-dim (different embedder); including it would force a second embedding provider for read-only
@@ -134,6 +134,67 @@ four steps (`src/ranking.ts`):
 The owned-first merge policy is unchanged; truncation to
 `maxInjectedChars` happens after selection so the lexical scorer sees
 full text.
+
+## Cross-conversation recall (`sessions` source)
+
+The host's memory-search contract (`MemorySearchSource`) defines two
+sources: `"memory"` (this provider's own Qdrant-backed store, described
+above) and `"sessions"` (the host's own session transcripts, scanned
+live — not ingested). Forge advertises both in `capabilities.sources`.
+
+**Authorization.** A caller only gets session hits when the host grants
+a `conversationRecall` pass on its session authority:
+`{ scope: "same-agent-private", corpus: "sessions" }`, checked by
+`canRecallSessions()` in `src/provider.ts`. `corpus: "configured"` means
+"use this provider's own memory corpus" and deliberately does **not**
+unlock transcript scanning — only an explicit `corpus: "sessions"` does.
+A caller without this grant, or a `sandboxed: true` session, gets zero
+session hits and the transcript directory is never even resolved (no
+filesystem or host-SDK touch on the unauthorized path — verified in
+`tests/provider.test.ts`).
+
+**Ephemeral, never persisted.** Matches are found by a lexical
+token-overlap scan over the anchor agent's own transcript files at
+query time (`src/sessions.ts`); nothing is written to Qdrant, embedded,
+or cached between queries. This was a deliberate design choice over
+ingesting transcripts into the existing collection, which would have
+required namespacing, TTL, and a sync job, and would have moved
+protected transcript content into a second store outside the host's own
+trust boundary for no real benefit over a live scan.
+
+**Resource budget.** Three constants bound the scan regardless of how
+many sessions exist: `MAX_FILES_SCANNED` (20 most-recently-modified
+files), `MAX_FILE_BYTES` (8 MiB per file, larger files skipped), and
+`MAX_MESSAGES_SCANNED` (2000 messages total across all files, enforced
+by a labeled loop break).
+
+**File selection.** Only live `<uuid>.jsonl` and `<uuid>.jsonl.zst`
+(zstd-compressed, via Node's native `zlib.zstdDecompressSync`) files are
+read. Anything suffixed `.deleted.<ts>...` or `.reset.<ts>` is excluded:
+deleted transcripts are user-discarded history and must not resurface,
+and reset transcripts are an ambiguous superseded state excluded
+conservatively rather than guessed at. The current session's own live
+file is excluded by `sessionId` so a query never "recalls" itself.
+
+**Content extraction.** Only `role: "user"`/`"assistant"` `message`
+events are considered, and only their `type: "text"` content blocks —
+`"thinking"` blocks and tool-call content are never extracted. Every
+candidate is re-screened through the same `isSafeRecallText` secret/
+injection filter the `memory` source uses, before it is ever scored or
+returned.
+
+**Host SDK boundary.** `src/transcripts-sdk.ts` is the only file that
+touches the host's `openclaw` package at runtime, via a guarded dynamic
+`import("openclaw/plugin-sdk/memory-host-core")` cached after first
+resolution. `openclaw` is a peer dependency only — never installed in
+this repo's own `node_modules` — so a real static import would break
+`tsc`/`vitest` here; `src/host-sdk-ambient.d.ts` supplies an ambient
+`declare module` so the type-checker is satisfied without making the
+module resolvable outside the real host. Any failure to resolve or call
+the host resolver degrades to zero session hits rather than throwing or
+lying about the capability. `createProviderRuntime`'s resolver is
+injectable (4th constructor argument) so tests can supply a fixed
+transcripts directory instead of touching the real host SDK.
 
 ## Controlled automation (Phase 5)
 
