@@ -28,6 +28,7 @@ import type { EmbeddingProvider } from "./embeddings.js";
 import type { MemoryCategory, MemoryRecord } from "./schema.js";
 import { classifyInjection, isRecallable, isSafeRecallText, rejectSecrets, shouldQuarantine } from "./safety.js";
 import { executeStore } from "./store.js";
+import { guardedEmbedding, guardedVectors } from "./guarded-io.js";
 import type { OwnerTranscriptBatch, OwnerTranscriptBudget } from "./transcripts-sdk.js";
 import { buildNamespaceFilter, pointToRecord, type VectorOps } from "./vectors.js";
 
@@ -115,6 +116,12 @@ export type ConsolidationDeps = {
   loadTranscripts?: TranscriptLoader;
   state: ConsolidationStateStore;
   now?: () => number;
+  /**
+   * Live authorization check; throws once the caller's grant is revoked.
+   * Checked around every Qdrant, embedding, model, transcript and state
+   * dispatch, so a revoked run stops before its next privileged step.
+   */
+  assertCurrent?: () => void;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -202,8 +209,23 @@ function textIsStorable(text: string): boolean {
 
 export async function runConsolidation(
   input: { agentId: string; namespace: string; dryRun: boolean },
-  deps: ConsolidationDeps,
+  rawDeps: ConsolidationDeps,
 ): Promise<ConsolidationReport> {
+  const guard = rawDeps.assertCurrent ?? (() => {});
+  const guarded = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => { guard(); const result = await fn(...args); guard(); return result; };
+  const deps: ConsolidationDeps = {
+    ...rawDeps,
+    vectors: guardedVectors(rawDeps.vectors, input.namespace, guard),
+    embedding: guardedEmbedding(rawDeps.embedding, guard),
+    complete: guarded(rawDeps.complete),
+    listEpisodes: guarded(rawDeps.listEpisodes),
+    loadTranscripts: rawDeps.loadTranscripts ? guarded(rawDeps.loadTranscripts) : undefined,
+    state: {
+      load: guarded(rawDeps.state.load.bind(rawDeps.state)),
+      save: guarded(rawDeps.state.save.bind(rawDeps.state)),
+    },
+  };
   const cfg = deps.config.consolidation;
   const now = deps.now ?? Date.now;
   const report: ConsolidationReport = {
@@ -377,6 +399,7 @@ export async function runConsolidation(
         report.operations.push({ ...op, outcome: "planned" });
         continue;
       }
+      guard();
       const candidate = candidateByKey.get(op.candidate)!;
       const applied = await applyWrite(op, candidate, input.namespace, report.runId, deps);
       report.operations.push(applied);
@@ -394,6 +417,7 @@ export async function runConsolidation(
 
     // 6. Mark consumed evidence.
     if (!input.dryRun) {
+      guard();
       const expiresAt = new Date(now() + cfg.episodeRetentionDays * DAY_MS).toISOString();
       for (const episode of episodes) {
         try {

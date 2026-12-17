@@ -1048,7 +1048,7 @@ function registerConsolidation(
     (cfg.agents.length > 0 ? cfg.agents : Object.keys(config.providerOwnerNamespaces))
       .filter((agentId) => ownerNamespaceFor(agentId) !== undefined);
 
-  const runFor = async (agentId: string, dryRun: boolean): Promise<ConsolidationReport | { ok: false; code: string; message: string }> => {
+  const runFor = async (agentId: string, dryRun: boolean, assertCurrent?: () => void): Promise<ConsolidationReport | { ok: false; code: string; message: string }> => {
     const namespace = ownerNamespaceFor(agentId);
     if (!namespace) return { ok: false, code: "access_denied", message: "agent has no owner namespace" };
     const complete = api.runtime?.subagent?.complete;
@@ -1069,6 +1069,7 @@ function registerConsolidation(
       })).text,
       loadTranscripts: cfg.includeTranscripts ? loadOwnerTranscriptLines : undefined,
       state: stateStore,
+      ...(assertCurrent ? { assertCurrent } : {}),
     });
     const { operations: _ops, rejections: _rej, transcriptNote: _note, ...summary } = report;
     lastRuns.set(agentId, summary);
@@ -1133,7 +1134,7 @@ function registerConsolidation(
       if (!agentId || !agents.includes(agentId)) {
         return { ok: false, code: "invalid_input", message: "Select an agent with a configured owner namespace" };
       }
-      const result = await runFor(agentId, input.data.dryRun);
+      const result = await runFor(agentId, input.data.dryRun, assertHandlerCurrent);
       assertHandlerCurrent();
       return result;
     },

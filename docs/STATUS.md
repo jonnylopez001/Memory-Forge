@@ -1,5 +1,21 @@
 # STATUS — memory-qdrant-forge
 
+## 2026-12-17 — Fix: consolidation re-checks authorization (`2026.12.17-alpha.5`)
+
+- ClawHub's A.I.G scan marked `2026.12.17-alpha.4` **suspicious** (MCP07,
+  CWE-863/CWE-367): the admin `memory-qdrant-forge.consolidate` method
+  checked `assertHandlerCurrent` only at the start and end, so a run of
+  several minutes kept writing after the operator's grant was revoked. The
+  same code was in alpha.3, which scanned clean. alpha.4 was not installed.
+- **Fix:** `runConsolidation` takes `assertCurrent` and checks it around every
+  Qdrant, embedding, model, episode-listing, transcript and state dispatch
+  (Qdrant access also locked to the run's namespace via `guardedVectors`),
+  plus before each write and before marking episodes. A revoked run aborts
+  with `consolidation_failed` and persists nothing further. The admin method
+  passes its live `assertHandlerCurrent`; the cron path is a host-authored
+  turn with no revocable grant.
+- Tests: 327/327 passing (2 new revocation tests); typecheck clean.
+
 ## 2026-12-17 — Consolidation prompt tightening (`2026.12.17-alpha.4`)
 
 - **Live check of alpha.3:** installed from ClawHub on the gateway (hot

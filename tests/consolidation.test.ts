@@ -321,6 +321,45 @@ describe("consolidation engine", () => {
     expect((await first).ok).toBe(true);
   });
 
+  it("stops before any write once the caller's grant is revoked mid-run", async () => {
+    let revoked = false;
+    const { deps, upsert, softDelete, patchPayload, complete, saved } = setup({
+      neighbors: [durable],
+      responses: [extract([portCandidate]), reconcile([{ candidate: "C1", action: "supersede", target: "M1" }])],
+    });
+    deps.assertCurrent = () => { if (revoked) throw new Error("revoked"); };
+    complete.mockImplementationOnce(async () => {
+      revoked = true;
+      return extract([portCandidate]);
+    });
+    const report = await runConsolidation({ agentId: "zatch", namespace, dryRun: false }, deps);
+    expect(report).toMatchObject({ ok: false, code: "extract_failed", message: "revoked" });
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(upsert).not.toHaveBeenCalled();
+    expect(softDelete).not.toHaveBeenCalled();
+    expect(patchPayload).not.toHaveBeenCalled();
+    expect(saved().lastRun).toBeUndefined();
+    expect(report.rejections).toContainEqual({ reason: "state_save_failed: revoked" });
+  });
+
+  it("re-checks the grant between individual writes", async () => {
+    let checks = 0;
+    let writes = 0;
+    const second = { ...portCandidate, text: "The owner's Qdrant uses HTTPS." };
+    const { deps, upsert } = setup({
+      responses: [extract([portCandidate, second]), reconcile([
+        { candidate: "C1", action: "add" },
+        { candidate: "C2", action: "add" },
+      ])],
+    });
+    upsert.mockImplementation(async () => { writes += 1; });
+    deps.assertCurrent = () => { checks += 1; if (writes >= 1) throw new Error("revoked"); };
+    const report = await runConsolidation({ agentId: "zatch", namespace, dryRun: false }, deps);
+    expect(checks).toBeGreaterThan(0);
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(report).toMatchObject({ ok: false, code: "consolidation_failed", message: "revoked" });
+  });
+
   it("does not overwrite stored state after a failed state load", async () => {
     const { deps, state } = setup();
     state.load.mockRejectedValueOnce(new Error("corrupt"));
