@@ -142,64 +142,30 @@ sources: `"memory"` (this provider's own Qdrant-backed store, described
 above) and `"sessions"` (the host's own session transcripts, scanned
 live — not ingested). Forge advertises both in `capabilities.sources`.
 
-**Authorization.** A caller only gets session hits when the host grants
-a `conversationRecall` pass on its session authority:
-`{ scope: "same-agent-private", corpus: "sessions" }`, checked by
-`canRecallSessions()` in `src/provider.ts`. `corpus: "configured"` means
-"use this provider's own memory corpus" and deliberately does **not**
-unlock transcript scanning — only an explicit `corpus: "sessions"` does.
-A caller without this grant, or a `sandboxed: true` session, gets zero
-session hits and the transcript directory is never even resolved (no
-filesystem or host-SDK touch on the unauthorized path — verified in
-`tests/provider.test.ts`).
+**Authorization.** Forge requires an unsandboxed session with the host’s
+`conversationRecall` grant for `same-agent-private` and corpus `sessions`.
+Before reading transcript content, Forge checks the host’s session metadata
+for a private anchor and private candidate sessions belonging to the same
+agent. A candidate with a group or channel alias is excluded along with the
+anchor, its aliases, and the active recall session.
 
-**Ephemeral, never persisted.** Matches are found by a lexical
-token-overlap scan over the anchor agent's own transcript files at
-query time (`src/sessions.ts`); nothing is written to Qdrant, embedded,
-or cached between queries. This was a deliberate design choice over
-ingesting transcripts into the existing collection, which would have
-required namespacing, TTL, and a sync job, and would have moved
-protected transcript content into a second store outside the host's own
-trust boundary for no real benefit over a live scan.
+**Active Memory integration.** Forge registers `forge_memory_recall` as its
+deterministic recall tool. With the host’s protected sessions grant, the tool
+looks up prior conversations and returns evidence in Active Memory’s result
+format. Ordinary calls continue to search the caller’s Forge namespace.
 
-**Resource budget.** Three constants bound the scan regardless of how
-many sessions exist: `MAX_FILES_SCANNED` (20 most-recently-modified
-files), `MAX_FILE_BYTES` (8 MiB per file, larger files skipped), and
-`MAX_MESSAGES_SCANNED` (2000 messages total across all files, enforced
-by a labeled loop break). All file I/O (`fs/promises.readdir`/`stat`/
-`readFile`) and zstd decompression (`zlib.zstdDecompress`, promisified)
-are non-blocking, so a recall pass over the full file budget doesn't
-stall the gateway's event loop — fixed in `2026.12.17-alpha.2` after an
-independent review flagged the original `readFileSync`/
-`zstdDecompressSync` calls as a blocking-I/O risk on the request path.
+**Transcript access.** Forge uses the host session SDK to list live sessions
+in read-only mode and read their transcripts, including SQLite-backed
+sessions. It considers up to 20 recent sessions, skips transcripts over
+8 MiB, and scores up to 2,000 lines per query. Archived, deleted, reset,
+checkpoint, cron, and dreaming transcripts are excluded. A missing or
+incompatible session SDK yields zero transcript hits.
 
-**File selection.** Only live `<uuid>.jsonl` and `<uuid>.jsonl.zst`
-(zstd-compressed) files are read. Anything suffixed `.deleted.<ts>...`
-or `.reset.<ts>` is excluded:
-deleted transcripts are user-discarded history and must not resurface,
-and reset transcripts are an ambiguous superseded state excluded
-conservatively rather than guessed at. The current session's own live
-file is excluded by `sessionId` so a query never "recalls" itself.
-
-**Content extraction.** Only `role: "user"`/`"assistant"` `message`
-events are considered, and only their `type: "text"` content blocks —
-`"thinking"` blocks and tool-call content are never extracted. Every
-candidate is re-screened through the same `isSafeRecallText` secret/
-injection filter the `memory` source uses, before it is ever scored or
-returned.
-
-**Host SDK boundary.** `src/transcripts-sdk.ts` is the only file that
-touches the host's `openclaw` package at runtime, via a guarded dynamic
-`import("openclaw/plugin-sdk/memory-host-core")` cached after first
-resolution. `openclaw` is a peer dependency only — never installed in
-this repo's own `node_modules` — so a real static import would break
-`tsc`/`vitest` here; `src/host-sdk-ambient.d.ts` supplies an ambient
-`declare module` so the type-checker is satisfied without making the
-module resolvable outside the real host. Any failure to resolve or call
-the host resolver degrades to zero session hits rather than throwing or
-lying about the capability. `createProviderRuntime`'s resolver is
-injectable (4th constructor argument) so tests can supply a fixed
-transcripts directory instead of touching the real host SDK.
+**Search and lookup.** Search scores lexical overlap on owner-authored
+lines that pass Forge’s safety screening. A record lookup rechecks
+visibility and verifies the referenced line against its content digest.
+Transcript text is processed in memory for the request and never written
+to Qdrant.
 
 ## Controlled automation (Phase 5)
 

@@ -40,7 +40,7 @@ import { isValidNamespace, parseNamespace, buildNamespace, canonicalizeNamespace
 import { authorizeOwnerNamespace, type ForgeAudience } from "./authority.js";
 import { createCaptureGate, formatRecallContext, matchesAutomationBinding,
   resolveAutomationContext, type AutomationContext } from "./lifecycle.js";
-import { createProviderRuntime } from "./provider.js";
+import { createProviderRuntime, type ConversationRecallContext } from "./provider.js";
 import { createProviderBackend } from "./provider-backend.js";
 import { guardedEmbedding, guardedVectors } from "./guarded-io.js";
 import {
@@ -56,6 +56,7 @@ import {
   type CronServiceLike,
   type ReconcileStatus,
 } from "./consolidation-schedule.js";
+import { createSessionRecall } from "./sessions.js";
 import { loadOwnerTranscriptLines } from "./transcripts-sdk.js";
 
 const PLUGIN_ID = "memory-qdrant-forge";
@@ -116,9 +117,12 @@ type BeforePromptBuild = (
 interface PluginApi {
   logger: PluginLogger;
   pluginConfig?: unknown;
+  config?: unknown;
   registerMemoryCapability?: (capability: {
     providerRuntime: ReturnType<typeof createProviderRuntime>;
     recallToolNames?: readonly string[];
+    deterministicRecallToolName?: string;
+    supportsPrivateTranscriptRecall?: boolean;
   }) => void;
   registerTool?: (tool: PluginTool | { contextVersion: 2; create: (context: ToolContext) => PluginTool }, opts?: { name?: string; names?: string[] }) => void;
   registerGatewayMethod?: (
@@ -163,6 +167,8 @@ type BeforeAgentReply = (
 
 type ToolContext = {
   agentId?: string;
+  sessionId?: string;
+  conversationRecall?: ConversationRecallContext;
   sessionKey?: string;
   sandboxed?: boolean;
   memoryAudience?: unknown;
@@ -340,11 +346,14 @@ const plugin = {
       createProviderBackend(config, embedding, vectors, qdrant),
       config.providerOwnerNamespaces,
       config,
+      createSessionRecall(api.config),
     );
     if (typeof api.registerMemoryCapability === "function") {
       api.registerMemoryCapability({
         providerRuntime,
         recallToolNames: ["forge_memory_recall"],
+        deterministicRecallToolName: "forge_memory_recall",
+        supportsPrivateTranscriptRecall: true,
       });
     } else {
       log.warn?.("host memory capability API unavailable; provider runtime not registered");
@@ -566,11 +575,23 @@ const plugin = {
               },
               additionalProperties: false,
             },
-            execute: async (_id, params) => {
+            execute: async (_id, params, signal) => {
               const p = params as Record<string, unknown>;
               try {
-                assertOwnerAuthority(context, agentId, ownerNs);
-                assertNamespaceAllowed(p, ownerNs, true);
+                const recall = context.conversationRecall;
+                const protectedRecall = recall?.scope === "same-agent-private" && recall.corpus === "sessions";
+                const assertCurrent = () => {
+                  signal?.throwIfAborted();
+                  if (protectedRecall) {
+                    if (!agentId || context.sandboxed !== false || !context.assertInvocationCurrent ||
+                        p.namespace !== undefined) throw new Error("Memory access denied");
+                    context.assertInvocationCurrent();
+                  } else {
+                    assertOwnerAuthority(context, agentId, ownerNs);
+                  }
+                };
+                assertCurrent();
+                if (!protectedRecall) assertNamespaceAllowed(p, ownerNs, true);
                 const provider = await providerRuntime.open({
                   agentId: agentId!,
                   context: {
@@ -578,16 +599,25 @@ const plugin = {
                       kind: "session",
                       sandboxed: context.sandboxed ?? false,
                       audience: context.memoryAudience as ForgeAudience | undefined,
+                      sessionId: context.sessionId,
+                      conversationRecall: recall,
                     },
-                    assertCurrent: () => assertOwnerAuthority(context, agentId, ownerNs),
+                    assertCurrent,
+                    signal,
                   },
                 });
                 const result = await provider.provider.search({
                   query: p.query as string,
                   maxResults: (p.resultLimit as number | undefined) ?? 5,
-                  minScore: (p.minimumScore as number | undefined) ?? runtime.config.retrieval.minimumScore,
+                  minScore: (p.minimumScore as number | undefined) ?? (protectedRecall ? 0 : runtime.config.retrieval.minimumScore),
+                  ...(protectedRecall ? { sources: ["sessions"] } : {}),
                 }).finally(() => provider.provider.close());
-                assertOwnerAuthority(context, agentId, ownerNs);
+                assertCurrent();
+                if (protectedRecall) {
+                  return jsonResult({
+                    results: (result.hits ?? []).map((hit) => ({ snippet: hit.excerpt, score: hit.score })),
+                  });
+                }
                 return jsonResult({
                   hits: (result.hits ?? []).map((h) => ({
                     excerpt: h.excerpt,

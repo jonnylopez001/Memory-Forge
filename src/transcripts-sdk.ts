@@ -3,8 +3,7 @@
  * runtime. Resolved lazily via a dynamic import, guarded, and cached: when
  * the real host package is present (the only place this plugin actually
  * runs), it resolves; in any other environment (notably this repo's own
- * tests) it fails safely and session recall just returns no hits instead
- * of crashing or lying about the capability.
+ * tests) it fails safely and session recall returns no hits when the SDK is unavailable.
  *
  * `openclaw` is a peer dependency, resolved by the host process that loads
  * this plugin — it is never installed in this repo's own node_modules, so a
@@ -15,63 +14,29 @@
  */
 import { isSafeRecallText } from "./safety.js";
 
-type Resolver = (agentId: string) => string;
+import type { SessionTranscriptCorpusEntry, SessionEntryOptions } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 
-let cachedResolver: Resolver | null | undefined;
+type HostSdk = typeof import("openclaw/plugin-sdk/memory-core-host-engine-sessions");
 
-async function loadResolver(): Promise<Resolver | null> {
-  if (cachedResolver !== undefined) return cachedResolver;
-  let resolved: Resolver | null;
-  try {
-    const mod = await import("openclaw/plugin-sdk/memory-host-core");
-    resolved = mod.resolveSessionTranscriptsDirForAgent;
-  } catch {
-    resolved = null;
-  }
-  cachedResolver = resolved;
-  return resolved;
+export type SessionsSdk = Pick<HostSdk, "listSessionTranscriptCorpusEntriesForAgent" | "buildSessionEntry">;
+
+let sessionsSdk: Promise<HostSdk | null> | undefined;
+
+export function loadSessionsSdk(): Promise<HostSdk | null> {
+  return sessionsSdk ??= import("openclaw/plugin-sdk/memory-core-host-engine-sessions")
+    .then((sdk) => typeof sdk.listSessionTranscriptCorpusEntriesForAgent === "function" &&
+      typeof sdk.buildSessionEntry === "function" ? sdk : null)
+    .catch(() => null);
 }
 
-/** Null when the host SDK isn't resolvable or the agent id is invalid — never throws. */
-export async function resolveTranscriptsDir(agentId: string): Promise<string | null> {
-  const resolver = await loadResolver();
-  if (!resolver) return null;
-  try {
-    return resolver(agentId);
-  } catch {
-    return null;
-  }
-}
-
-/* -------------------------------------------------------------------------- */
-/* Owner transcript lines for consolidation                                   */
-/* -------------------------------------------------------------------------- */
-
-export type SessionsSdk = Pick<
-  typeof import("openclaw/plugin-sdk/memory-core-host-engine-sessions"),
-  "listSessionTranscriptCorpusEntriesForAgent" | "buildSessionEntry"
->;
-
-let cachedSessionsSdk: SessionsSdk | null | undefined;
-
-/**
- * The host's memory session SDK reads live transcripts from whatever store
- * the host uses (SQLite on current hosts), which a file scan cannot. It is a
- * host-private subpath, so a refused or changed import degrades to null.
- */
-async function loadSessionsSdk(): Promise<SessionsSdk | null> {
-  if (cachedSessionsSdk !== undefined) return cachedSessionsSdk;
-  try {
-    const mod = await import("openclaw/plugin-sdk/memory-core-host-engine-sessions");
-    cachedSessionsSdk =
-      typeof mod.listSessionTranscriptCorpusEntriesForAgent === "function" &&
-      typeof mod.buildSessionEntry === "function"
-        ? mod
-        : null;
-  } catch {
-    cachedSessionsSdk = null;
-  }
-  return cachedSessionsSdk;
+export function sessionEntryOptions(entry: SessionTranscriptCorpusEntry): SessionEntryOptions {
+  return {
+    sessionKind: entry.sessionKind,
+    sessionKey: entry.sessionKey,
+    updatedAtMs: entry.updatedAtMs,
+    storePath: entry.storePath,
+    ...(entry.transcriptSource === "sqlite" ? { agentId: entry.agentId, sessionId: entry.sessionId } : {}),
+  };
 }
 
 export type OwnerTranscriptLine = {
@@ -148,13 +113,7 @@ export async function loadOwnerTranscriptLines(
   sessions: for (const entry of eligible) {
     let built;
     try {
-      built = await host.buildSessionEntry(entry.sessionFile, {
-        sessionKind: "interactive",
-        ...(entry.transcriptSource === "sqlite" ? { agentId: entry.agentId, sessionId: entry.sessionId } : {}),
-        ...(entry.sessionKey ? { sessionKey: entry.sessionKey } : {}),
-        ...(entry.storePath ? { storePath: entry.storePath } : {}),
-        ...(entry.updatedAtMs !== undefined ? { updatedAtMs: entry.updatedAtMs } : {}),
-      });
+      built = await host.buildSessionEntry(entry.sessionFile, sessionEntryOptions(entry));
     } catch {
       continue;
     }

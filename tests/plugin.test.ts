@@ -54,9 +54,30 @@ describe("host tool authorization boundary", () => {
     const { tools, hooks, registerMemoryCapability } = setup();
     expect(registerMemoryCapability).toHaveBeenCalledWith(expect.objectContaining({
       recallToolNames: ["forge_memory_recall"],
+      deterministicRecallToolName: "forge_memory_recall",
+      supportsPrivateTranscriptRecall: true,
     }));
     expect(hooks.size).toBe(0);
     expect((await tools.get("forge_memory_status")(context()).execute("id", { namespace })).isError).toBe(true);
+  });
+
+  it("routes a host-granted Remember invocation to session search and formats Active Memory evidence", async () => {
+    fixtures.search.mockReset().mockResolvedValue({ hits: [{ excerpt: "Earlier owner turn", score: 1 }] });
+    fixtures.close.mockReset().mockResolvedValue(undefined);
+    const grant = { anchorSessionKey: "agent:zatch:webchat:direct:fixture",
+      scope: "same-agent-private" as const, corpus: "sessions" as const };
+    const tool = setup().tools.get("forge_memory_recall");
+    const allowed = { ...context(), conversationRecall: grant };
+    const result = await tool(allowed).execute("id", { query: "fixture" });
+    expect(result.details).toEqual({ results: [{ snippet: "Earlier owner turn", score: 1 }] });
+    expect(fixtures.search).toHaveBeenCalledExactlyOnceWith({
+      query: "fixture", maxResults: 5, minScore: 0, sources: ["sessions"],
+    });
+    fixtures.search.mockClear();
+    for (const denied of [{ ...allowed, sandboxed: true }, { ...allowed, assertInvocationCurrent: undefined }]) {
+      expect((await tool(denied).execute("id", { query: "fixture" })).isError).toBe(true);
+    }
+    expect(fixtures.search).not.toHaveBeenCalled();
   });
 
   it("denies absent, foreign, sandboxed and revoked authority before backend access", async () => {

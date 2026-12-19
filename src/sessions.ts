@@ -1,194 +1,154 @@
-/**
- * Ephemeral, per-query lexical search over one agent's own session transcript
- * files, for the host's cross-conversation "Remember" recall pass.
- *
- * Deliberately not persisted or embedded: every call re-reads the raw
- * transcript files directly and never writes anything to Qdrant or any other
- * store. This keeps transcript content inside the host's own file-level
- * trust boundary instead of copying it into a second store with its own
- * retention/access model.
- */
-import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { zstdDecompress } from "node:zlib";
-import { promisify } from "node:util";
+/** Read-only lexical recall over live private conversations exposed by the host. */
+import { createHash } from "node:crypto";
+import type { SessionTranscriptCorpusEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { isSafeRecallText } from "./safety.js";
+import { loadSessionsSdk, sessionEntryOptions, type SessionsSdk } from "./transcripts-sdk.js";
 
-const zstdDecompressAsync = promisify(zstdDecompress);
+type HostSdk = NonNullable<Awaited<ReturnType<typeof loadSessionsSdk>>>;
+export type RecallSdk = SessionsSdk & Pick<HostSdk, "loadMemorySearchSessionStore" | "statSessionEntry">;
+type SessionRow = Awaited<ReturnType<RecallSdk["loadMemorySearchSessionStore"]>>["store"][string];
 
-export type SessionTranscriptHit = {
-  id: string;
-  sessionId: string;
-  messageId: string;
-  timestamp: string;
-  role: "user" | "assistant";
-  text: string;
-  score: number;
+export type SessionRecallScope = {
+  agentId: string;
+  anchorSessionKey: string;
+  sessionId?: string;
+  guard(): void;
 };
 
-/** Resource budget: a cross-conversation recall pass must stay cheap per query. */
-const MAX_FILES_SCANNED = 20;
-const MAX_FILE_BYTES = 8 * 1024 * 1024;
-const MAX_MESSAGES_SCANNED = 2000;
+const MAX_SESSIONS = 20;
+const MAX_SESSION_BYTES = 8 * 1024 * 1024;
+const MAX_LINES = 2000;
 
-type TranscriptFile = { path: string; sessionId: string; mtimeMs: number };
-
-/**
- * Live transcript files only: `<uuid>.jsonl` or `<uuid>.jsonl.zst`. A
- * `.deleted.<timestamp>...` suffix marks history the user explicitly
- * discarded — never resurface it. A `.reset.<timestamp>` suffix marks a
- * superseded pre-reset file with no reliable way from here to tell whether
- * its content is still "the same conversation" from the user's point of
- * view, so it is excluded too rather than guessed at.
- */
-async function listLiveTranscriptFiles(dir: string): Promise<TranscriptFile[]> {
-  let names: string[];
-  try {
-    names = await readdir(dir);
-  } catch {
-    return [];
+function isPrivateKey(key: string, row: SessionRow, agentId: string): boolean {
+  const prefix = `agent:${agentId.toLowerCase()}:`;
+  const normalized = key.toLowerCase();
+  if (!normalized.startsWith(prefix)) return false;
+  const suffix = normalized.slice(prefix.length);
+  if (suffix === "global" ||
+      /(?:^|:)(?:group|channel|active-memory|cron|heartbeat|hook|node|subagent|incognito)(?::|$)/.test(suffix)) {
+    return false;
   }
-  const files: TranscriptFile[] = [];
-  for (const name of names) {
-    const match = /^([0-9a-f-]{36})\.jsonl(\.zst)?$/i.exec(name);
-    if (!match) continue;
-    const path = join(dir, name);
-    try {
-      const st = await stat(path);
-      if (!st.isFile() || st.size > MAX_FILE_BYTES) continue;
-      files.push({ path, sessionId: match[1], mtimeMs: st.mtimeMs });
-    } catch {
-      continue;
-    }
-  }
-  return files;
-}
-
-async function readTranscriptLines(path: string): Promise<string[]> {
-  const buf = await readFile(path);
-  const raw = path.endsWith(".zst") ? await zstdDecompressAsync(buf) : buf;
-  return raw.toString("utf8").split("\n").filter((line) => line.trim().length > 0);
-}
-
-function extractMessageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter(
-      (block): block is { type: "text"; text: string } =>
-        typeof block === "object" && block !== null &&
-        (block as { type?: unknown }).type === "text" &&
-        typeof (block as { text?: unknown }).text === "string",
-    )
-    .map((block) => block.text)
-    .join("\n");
+  const origin = row.delivery?.kind === "external" ? row.delivery.origin?.chatType : undefined;
+  const types = [row.chatType, origin].filter((type) => type !== undefined);
+  if (types.length) return types.every((type) => type === "direct");
+  return !suffix.startsWith("explicit:") && /(?:^|:)(?:direct|dm):/.test(suffix);
 }
 
 function tokenize(text: string): Set<string> {
   return new Set(text.toLowerCase().match(/[a-z0-9]+/g) ?? []);
 }
 
-/** Plain lexical overlap, not BM25 — this path is explicitly lexical-only (never embedded). */
-function lexicalOverlapScore(queryTerms: Set<string>, text: string): number {
-  if (queryTerms.size === 0) return 0;
-  const textTerms = tokenize(text);
-  if (textTerms.size === 0) return 0;
-  let overlap = 0;
-  for (const term of queryTerms) if (textTerms.has(term)) overlap += 1;
-  return overlap / queryTerms.size;
-}
-
-type TranscriptEvent = {
-  type?: string;
-  id?: string;
-  timestamp?: string;
-  message?: { role?: string; content?: unknown };
-};
-
-function parseEvent(line: string): TranscriptEvent | null {
+async function guardedRead<T>(guard: () => void, read: () => Promise<T>): Promise<T | null> {
+  guard();
   try {
-    return JSON.parse(line) as TranscriptEvent;
+    return await read();
   } catch {
     return null;
+  } finally {
+    guard();
   }
 }
 
-/**
- * Scans the given agent's transcript directory for messages that overlap
- * the query, excluding `excludeSessionId` (the caller's own live session —
- * the point of cross-conversation recall is *other* conversations) and
- * re-screening every candidate through the same secret/injection checks as
- * every other recall path in this plugin before it can ever be returned.
- */
-export async function searchSessionTranscripts(
-  transcriptsDir: string,
-  query: string,
-  excludeSessionId: string | undefined,
-  limit: number,
-): Promise<SessionTranscriptHit[]> {
-  const queryTerms = tokenize(query);
-  if (queryTerms.size === 0) return [];
-  const files = (await listLiveTranscriptFiles(transcriptsDir))
-    .filter((f) => f.sessionId !== excludeSessionId)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    .slice(0, MAX_FILES_SCANNED);
+export function createSessionRecall(
+  hostConfig: unknown,
+  getSdk: () => Promise<RecallSdk | null> = loadSessionsSdk,
+) {
+  async function inventory(scope: SessionRecallScope, requestedId?: string) {
+    const { agentId, anchorSessionKey, guard } = scope;
+    const sdk = await guardedRead(guard, getSdk);
+    if (!sdk || !hostConfig || !anchorSessionKey ||
+        typeof sdk.loadMemorySearchSessionStore !== "function" ||
+        typeof sdk.statSessionEntry !== "function") return null;
+    const corpus = await guardedRead(guard, () => sdk.listSessionTranscriptCorpusEntriesForAgent(agentId, {
+      config: hostConfig, readOnly: true, includeRetainedSqlite: false, includeContentRevision: false,
+    }));
+    if (!corpus) return null;
+    const candidates = corpus.filter((entry) =>
+      entry.agentId === agentId && entry.sessionKind === "interactive" &&
+      entry.artifactKind === "active-session" && entry.sessionKey &&
+      !entry.generatedByCronRun && !entry.generatedByDreamingNarrative &&
+      !/\.(?:checkpoint|reset|deleted)\./i.test(entry.sessionFile) &&
+      /^[a-z0-9_-]+$/i.test(entry.sessionId) &&
+      entry.sessionId !== scope.sessionId && entry.sessionKey !== anchorSessionKey &&
+      (!requestedId || entry.sessionId === requestedId),
+    ).sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)).slice(0, MAX_SESSIONS);
+    if (!candidates.length) return null;
 
-  const hits: SessionTranscriptHit[] = [];
-  let scanned = 0;
-  outer: for (const file of files) {
-    let lines: string[];
-    try {
-      lines = await readTranscriptLines(file.path);
-    } catch {
-      continue;
+    const metadata = await guardedRead(guard, () => sdk.loadMemorySearchSessionStore(hostConfig, {
+      agentId,
+      sessionIds: [...new Set([...candidates.map((entry) => entry.sessionId), ...(scope.sessionId ? [scope.sessionId] : [])])],
+      sessionKeys: [anchorSessionKey],
+    }));
+    if (!metadata) return null;
+    const { store } = metadata;
+    const anchor = Object.hasOwn(store, anchorSessionKey) ? store[anchorSessionKey] : undefined;
+    if (!anchor || !anchor.sessionId) return null;
+    const aliases = new Map<string, boolean>();
+    for (const [key, row] of Object.entries(store)) {
+      aliases.set(row.sessionId, aliases.get(row.sessionId) !== false && isPrivateKey(key, row, agentId));
     }
-    for (const line of lines) {
-      if (scanned >= MAX_MESSAGES_SCANNED) break outer;
-      const event = parseEvent(line);
-      if (event?.type !== "message") continue;
-      const role = event.message?.role;
-      if (role !== "user" && role !== "assistant") continue;
-      scanned += 1;
-      const text = extractMessageText(event.message?.content).trim();
-      if (!text || !isSafeRecallText(text)) continue;
-      const score = lexicalOverlapScore(queryTerms, text);
-      if (score <= 0) continue;
-      hits.push({
-        id: `session:${file.sessionId}:${event.id}`,
-        sessionId: file.sessionId,
-        messageId: event.id ?? "",
-        timestamp: event.timestamp ?? "",
-        role,
-        text,
-        score,
-      });
-    }
+    if (!aliases.get(anchor.sessionId)) return null;
+    const sessions = candidates.filter(({ sessionId, sessionKey }) =>
+      sessionId !== anchor.sessionId && aliases.get(sessionId) && sessionKey &&
+      Object.hasOwn(store, sessionKey) && store[sessionKey]?.sessionId === sessionId);
+    return { sdk, sessions };
   }
-  hits.sort((a, b) => b.score - a.score);
-  return hits.slice(0, limit);
-}
 
-/** Resolves one message by session+message id, for the provider's `get()` follow-up. */
-export async function getSessionTranscriptMessage(
-  transcriptsDir: string,
-  sessionId: string,
-  messageId: string,
-): Promise<{ text: string; timestamp: string } | null> {
-  const file = (await listLiveTranscriptFiles(transcriptsDir)).find((f) => f.sessionId === sessionId);
-  if (!file) return null;
-  let lines: string[];
-  try {
-    lines = await readTranscriptLines(file.path);
-  } catch {
-    return null;
+  async function readSession(sdk: RecallSdk, entry: SessionTranscriptCorpusEntry, guard: () => void) {
+    const options = sessionEntryOptions(entry);
+    const stat = await guardedRead(guard, () => sdk.statSessionEntry(entry.sessionFile, options));
+    if (!stat || !Number.isFinite(stat.size) || stat.size <= 0 || stat.size > MAX_SESSION_BYTES) return null;
+    const transcript = await guardedRead(guard, () => sdk.buildSessionEntry(entry.sessionFile, options));
+    if (!transcript || transcript.content.length > MAX_SESSION_BYTES) return null;
+    return transcript;
   }
-  for (const line of lines) {
-    const event = parseEvent(line);
-    if (event?.type === "message" && event.id === messageId) {
-      const text = extractMessageText(event.message?.content).trim();
-      if (!text || !isSafeRecallText(text)) return null;
-      return { text, timestamp: event.timestamp ?? "" };
-    }
+
+  function getLine(transcript: NonNullable<Awaited<ReturnType<typeof readSession>>>, line: string, index: number) {
+    const provenance = transcript.lineProvenance[index];
+    if (provenance?.originClass !== "owner") return null;
+    const text = line.replace(/^User:\s*/, "").trim();
+    if (!text || !isSafeRecallText(text)) return null;
+    const digest = createHash("sha256").update(JSON.stringify([text, transcript.messageTimestampsMs[index]])).digest("hex");
+    return { text, digest };
   }
-  return null;
+
+  return {
+    async search(scope: SessionRecallScope, query: string, limit: number) {
+      const terms = tokenize(query);
+      if (!terms.size) return [];
+      const found = await inventory(scope);
+      if (!found) return [];
+      const hits: Array<{ id: string; text: string; score: number }> = [];
+      let remaining = MAX_LINES;
+      for (const entry of found.sessions) {
+        if (remaining === 0) break;
+        const transcript = await readSession(found.sdk, entry, scope.guard);
+        if (!transcript) continue;
+        const lines = transcript.content.split("\n", remaining);
+        remaining -= lines.length;
+        lines.forEach((line, index) => {
+          const message = getLine(transcript, line, index);
+          if (!message) return;
+          const tokens = tokenize(message.text);
+          const score = [...terms].filter((term) => tokens.has(term)).length / terms.size;
+          if (score > 0) hits.push({ id: `session:${entry.sessionId}:${index}:${message.digest}`, text: message.text, score });
+        });
+      }
+      return hits.sort((a, b) => b.score - a.score).slice(0, limit);
+    },
+    async get(scope: SessionRecallScope, id: string) {
+      const match = /^session:([a-z0-9_-]+):(\d+):([a-f0-9]{64})$/i.exec(id);
+      if (!match) return null;
+      const [, sessionId, lineNumber, digest] = match;
+      const index = Number(lineNumber);
+      if (index >= MAX_LINES) return null;
+      const found = await inventory(scope, sessionId);
+      if (!found || !found.sessions.length) return null;
+      const transcript = await readSession(found.sdk, found.sessions[0], scope.guard);
+      if (!transcript) return null;
+      const line = transcript.content.split("\n", index + 1)[index];
+      const message = line === undefined ? null : getLine(transcript, line, index);
+      return message?.digest === digest ? { text: message.text } : null;
+    },
+  };
 }

@@ -1,120 +1,103 @@
-import { describe, expect, it, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { zstdCompressSync } from "node:zlib";
-import { searchSessionTranscripts, getSessionTranscriptMessage } from "../src/sessions.js";
+import { describe, expect, it, vi } from "vitest";
+import type { SessionTranscriptCorpusEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import { createSessionRecall, type RecallSdk } from "../src/sessions.js";
 
-function message(id: string, role: "user" | "assistant", text: string, parentId: string | null = null) {
-  return JSON.stringify({
-    type: "message",
-    id,
-    parentId,
-    timestamp: "2026-12-01T00:00:00.000Z",
-    message: { role, content: text },
-  });
+const anchorSessionKey = "agent:zatch:webchat:direct:anchor";
+const privateKey = "agent:zatch:webchat:direct:earlier";
+const scope = { agentId: "zatch", anchorSessionKey, sessionId: "helper", guard() {} };
+const prior: SessionTranscriptCorpusEntry = {
+  agentId: "zatch", sessionKey: privateKey, sessionId: "earlier", sessionFile: "sqlite:earlier",
+  transcriptSource: "sqlite", artifactKind: "active-session", sessionKind: "interactive",
+};
+
+function setup() {
+  const store = {
+    [anchorSessionKey]: { sessionId: "anchor", chatType: "direct" },
+    [privateKey]: { sessionId: "earlier", chatType: "direct" },
+  };
+  const sdk = {
+    listSessionTranscriptCorpusEntriesForAgent: vi.fn<RecallSdk["listSessionTranscriptCorpusEntriesForAgent"]>().mockResolvedValue([prior]),
+    loadMemorySearchSessionStore: vi.fn<RecallSdk["loadMemorySearchSessionStore"]>().mockResolvedValue({ store }),
+    statSessionEntry: vi.fn<RecallSdk["statSessionEntry"]>().mockResolvedValue({ size: 500 }),
+    buildSessionEntry: vi.fn<RecallSdk["buildSessionEntry"]>().mockResolvedValue({
+      content: "User: The deployment runbook is in the ops repository.\nAssistant: Other runbook\nUser: runbook key AKIA1234567890ABCDEF",
+      messageTimestampsMs: [1, 2, 3],
+      lineProvenance: [
+        { originClass: "owner", sessionKind: "interactive", observedAt: 1 },
+        { originClass: "agent", sessionKind: "interactive", observedAt: 2 },
+        { originClass: "owner", sessionKind: "interactive", observedAt: 3 },
+      ],
+    }),
+  };
+  return { sdk, store, recall: createSessionRecall({}, async () => sdk) };
 }
 
-function sessionHeader(id: string) {
-  return JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-12-01T00:00:00.000Z", cwd: "/tmp" });
-}
-
-describe("session transcript search", () => {
-  let dir: string;
-
-  afterEach(() => {
-    if (dir) rmSync(dir, { recursive: true, force: true });
+describe("host SDK session recall", () => {
+  it("searches SQLite owner lines and reopens the same evidence by reference", async () => {
+    const { recall, sdk } = setup();
+    const hits = await recall.search(scope, "deployment runbook", 5);
+    expect(hits).toEqual([{
+      id: expect.stringMatching(/^session:earlier:0:[a-f0-9]{64}$/),
+      text: "The deployment runbook is in the ops repository.", score: 1,
+    }]);
+    expect(sdk.listSessionTranscriptCorpusEntriesForAgent).toHaveBeenCalledWith("zatch",
+      expect.objectContaining({ readOnly: true, includeRetainedSqlite: false }));
+    expect(sdk.buildSessionEntry).toHaveBeenCalledWith("sqlite:earlier",
+      expect.objectContaining({ agentId: "zatch", sessionId: "earlier", sessionKey: privateKey }));
+    expect(await recall.get(scope, hits[0].id)).toEqual({ text: hits[0].text });
+    sdk.buildSessionEntry.mockResolvedValue(null);
+    expect(await recall.get(scope, hits[0].id)).toBeNull();
   });
 
-  function setup() {
-    dir = mkdtempSync(join(tmpdir(), "forge-sessions-test-"));
-
-    const liveId = "11111111-1111-4111-8111-111111111111";
-    writeFileSync(
-      join(dir, `${liveId}.jsonl`),
-      [sessionHeader(liveId), message("m1", "user", "what did we decide about the deploy pipeline")].join("\n"),
-    );
-
-    const otherId = "22222222-2222-4222-8222-222222222222";
-    writeFileSync(
-      join(dir, `${otherId}.jsonl`),
-      [
-        sessionHeader(otherId),
-        message("m2", "user", "let's get pizza for the team lunch"),
-        message("m3", "assistant", "sounds good, I'll order pizza from the usual place"),
-      ].join("\n"),
-    );
-
-    const compressedId = "33333333-3333-4333-8333-333333333333";
-    const compressedBody = [sessionHeader(compressedId), message("m4", "user", "remember the pizza toppings everyone likes")].join("\n");
-    writeFileSync(join(dir, `${compressedId}.jsonl.zst`), zstdCompressSync(Buffer.from(compressedBody, "utf8")));
-
-    const deletedId = "44444444-4444-4444-8444-444444444444";
-    writeFileSync(
-      join(dir, `${deletedId}.jsonl.deleted.2026-12-06T02-14-24.448Z`),
-      [sessionHeader(deletedId), message("m5", "user", "pizza secret that was deleted")].join("\n"),
-    );
-
-    const resetId = "55555555-5555-4555-8555-555555555555";
-    writeFileSync(
-      join(dir, `${resetId}.jsonl.reset.2026-08-08T12-18-38.226Z`),
-      [sessionHeader(resetId), message("m6", "user", "pizza before the reset")].join("\n"),
-    );
-
-    const secretId = "66666666-6666-4666-8666-666666666666";
-    writeFileSync(
-      join(dir, `${secretId}.jsonl`),
-      [sessionHeader(secretId), message("m7", "user", "my pizza order key is AKIA1234567890ABCDEF")].join("\n"),
-    );
-
-    return { liveId, otherId, compressedId, deletedId, resetId, secretId };
-  }
-
-  it("finds a matching message in another session and excludes the anchor session", async () => {
-    const { liveId, otherId } = setup();
-    const hits = await searchSessionTranscripts(dir, "pizza lunch", liveId, 10);
-    expect(hits.some((h) => h.sessionId === otherId)).toBe(true);
-    expect(hits.some((h) => h.sessionId === liveId)).toBe(false);
+  it.each([
+    { agentId: "main" },
+    { artifactKind: "retained-session" },
+    { sessionKind: "subagent" },
+    { generatedByCronRun: true },
+    { generatedByDreamingNarrative: true },
+    { sessionFile: "old.jsonl.reset.2026-12-17" },
+    { sessionId: "helper" },
+    { sessionId: "anchor" },
+  ] satisfies Array<Partial<SessionTranscriptCorpusEntry>>)("skips an ineligible corpus entry %j", async (change) => {
+    const { recall, sdk } = setup();
+    sdk.listSessionTranscriptCorpusEntriesForAgent.mockResolvedValue([{ ...prior, ...change }]);
+    expect(await recall.search(scope, "runbook", 5)).toEqual([]);
+    expect(sdk.buildSessionEntry).not.toHaveBeenCalled();
   });
 
-  it("decompresses .jsonl.zst transcripts", async () => {
-    const { compressedId } = setup();
-    const hits = await searchSessionTranscripts(dir, "pizza toppings", undefined, 10);
-    expect(hits.some((h) => h.sessionId === compressedId)).toBe(true);
+  it("rejects a private transcript that also has a group alias, including on get", async () => {
+    const { recall, sdk, store } = setup();
+    const [hit] = await recall.search(scope, "runbook", 5);
+    sdk.buildSessionEntry.mockClear();
+    sdk.loadMemorySearchSessionStore.mockResolvedValue({ store: {
+      ...store, "agent:zatch:webchat:group:shared": { sessionId: "earlier", chatType: "group" },
+    } });
+    expect(await recall.search(scope, "runbook", 5)).toEqual([]);
+    expect(await recall.get(scope, hit.id)).toBeNull();
+    expect(sdk.buildSessionEntry).not.toHaveBeenCalled();
   });
 
-  it("excludes .deleted and .reset transcript files", async () => {
-    const { deletedId, resetId } = setup();
-    const hits = await searchSessionTranscripts(dir, "pizza", undefined, 50);
-    expect(hits.some((h) => h.sessionId === deletedId)).toBe(false);
-    expect(hits.some((h) => h.sessionId === resetId)).toBe(false);
+  it("stops before building a transcript when authorization is revoked during inventory", async () => {
+    const { recall, sdk, store } = setup();
+    let revoked = false;
+    sdk.loadMemorySearchSessionStore.mockImplementationOnce(async () => {
+      revoked = true;
+      return { store };
+    });
+    await expect(recall.search({ ...scope, guard() { if (revoked) throw new Error("revoked"); } }, "runbook", 5))
+      .rejects.toThrow("revoked");
+    expect(sdk.buildSessionEntry).not.toHaveBeenCalled();
   });
 
-  it("screens out secret-bearing text before it can be returned", async () => {
-    const { secretId } = setup();
-    const hits = await searchSessionTranscripts(dir, "pizza order key", undefined, 50);
-    expect(hits.some((h) => h.sessionId === secretId)).toBe(false);
+  it("skips oversized transcripts before reading their content", async () => {
+    const { recall, sdk } = setup();
+    sdk.statSessionEntry.mockResolvedValue({ size: 9 * 1024 * 1024 });
+    expect(await recall.search(scope, "runbook", 5)).toEqual([]);
+    expect(sdk.buildSessionEntry).not.toHaveBeenCalled();
   });
 
-  it("returns nothing for an empty or whitespace query", async () => {
-    setup();
-    expect(await searchSessionTranscripts(dir, "   ", undefined, 10)).toEqual([]);
-  });
-
-  it("resolves a specific session message by id via getSessionTranscriptMessage", async () => {
-    const { otherId } = setup();
-    const result = await getSessionTranscriptMessage(dir, otherId, "m2");
-    expect(result?.text).toBe("let's get pizza for the team lunch");
-  });
-
-  it("returns null for an unknown session or message id", async () => {
-    setup();
-    expect(await getSessionTranscriptMessage(dir, "00000000-0000-4000-8000-000000000000", "m1")).toBeNull();
-    const { otherId } = setup();
-    expect(await getSessionTranscriptMessage(dir, otherId, "does-not-exist")).toBeNull();
-  });
-
-  it("returns an empty array when the directory doesn't exist", async () => {
-    expect(await searchSessionTranscripts("/nonexistent/forge-test-dir", "pizza", undefined, 10)).toEqual([]);
+  it("returns no matches if the host SDK is absent", async () => {
+    const recall = createSessionRecall({}, async () => null);
+    expect(await recall.search(scope, "runbook", 5)).toEqual([]);
   });
 });

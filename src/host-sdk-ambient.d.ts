@@ -10,17 +10,9 @@
  * ambient module rather than augmenting an existing (and in this repo,
  * unresolvable) one.
  */
-declare module "openclaw/plugin-sdk/memory-host-core" {
-  export function resolveSessionTranscriptsDirForAgent(
-    agentId: string,
-    env?: NodeJS.ProcessEnv,
-    homedir?: () => string,
-  ): string;
-}
-
 /**
  * Host-private memory session SDK (listed in the host's private-local-only
- * subpaths). Only the fields consolidation reads are declared; the host may
+ * subpaths). Only the fields Forge reads are declared; the host may
  * change this surface without notice, so every caller is guarded.
  */
 declare module "openclaw/plugin-sdk/memory-core-host-engine-sessions" {
@@ -40,18 +32,28 @@ declare module "openclaw/plugin-sdk/memory-core-host-engine-sessions" {
   };
   export function listSessionTranscriptCorpusEntriesForAgent(
     agentId: string,
-    options?: { includeRetainedSqlite?: boolean; includeContentRevision?: boolean; readOnly?: boolean },
+    options?: { config?: unknown; includeRetainedSqlite?: boolean; includeContentRevision?: boolean; readOnly?: boolean },
   ): Promise<SessionTranscriptCorpusEntry[]>;
+  export type SessionEntryOptions = {
+    sessionKind?: SessionKind;
+    sessionKey?: string;
+    agentId?: string;
+    sessionId?: string;
+    storePath?: string;
+    updatedAtMs?: number;
+  };
+  export function loadMemorySearchSessionStore(
+    config: unknown,
+    selection: { agentId: string; sessionIds: string[]; sessionKeys: string[] },
+  ): Promise<{ store: Record<string, {
+    sessionId: string;
+    chatType?: string;
+    delivery?: { kind: string; origin?: { chatType?: string } };
+  }> }>;
+  export function statSessionEntry(path: string, options?: SessionEntryOptions): Promise<{ size: number } | null>;
   export function buildSessionEntry(
     absPath: string,
-    options?: {
-      sessionKind?: SessionKind;
-      sessionKey?: string;
-      agentId?: string;
-      sessionId?: string;
-      storePath?: string;
-      updatedAtMs?: number;
-    },
+    options?: SessionEntryOptions,
   ): Promise<{
     content: string;
     messageTimestampsMs: number[];

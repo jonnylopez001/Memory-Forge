@@ -2,11 +2,10 @@
 import { authorizeOwnerNamespace, type ForgeAudience } from "./authority.js";
 import { canonicalizeNamespace, parseNamespace } from "./namespace.js";
 import type { PluginConfig } from "./config.js";
-import { searchSessionTranscripts, getSessionTranscriptMessage } from "./sessions.js";
-import { resolveTranscriptsDir } from "./transcripts-sdk.js";
+import { createSessionRecall } from "./sessions.js";
 
 /** Host-granted bounded recall pass for cross-conversation "Remember". */
-type ConversationRecallContext = {
+export type ConversationRecallContext = {
   anchorSessionKey: string;
   scope: "same-agent-private";
   corpus: "sessions" | "configured";
@@ -28,16 +27,6 @@ type Caller = {
   assertCurrent(): void;
   signal?: AbortSignal;
 };
-
-/** Only a host-granted, same-agent-private, unsandboxed recall pass may read transcripts. */
-function canRecallSessions(authority: Caller["authority"]): boolean {
-  return (
-    authority.kind === "session" &&
-    authority.sandboxed === false &&
-    authority.conversationRecall?.scope === "same-agent-private" &&
-    authority.conversationRecall?.corpus === "sessions"
-  );
-}
 
 function sliceLines(text: string, from: number, count: number) {
   const lines = text.split("\n");
@@ -71,7 +60,7 @@ export function createProviderRuntime(
   backend: ProviderBackend,
   namespaces: Readonly<Record<string, string>>,
   config?: Pick<PluginConfig, "scoping">,
-  transcriptsDirResolver: (agentId: string) => Promise<string | null> = resolveTranscriptsDir,
+  sessionRecall = createSessionRecall(undefined),
 ) {
   const canonicalNamespaces: Record<string, string> = {};
   for (const [agentId, raw] of Object.entries(namespaces)) {
@@ -113,6 +102,14 @@ export function createProviderRuntime(
         return namespace;
       };
       current();
+      const sessionScope = () => {
+        const authority = context.authority;
+        if (authority.kind !== "session" || authority.sandboxed !== false ||
+            authority.conversationRecall?.scope !== "same-agent-private" ||
+            authority.conversationRecall.corpus !== "sessions") return null;
+        return { agentId, sessionId: authority.sessionId,
+          anchorSessionKey: authority.conversationRecall.anchorSessionKey, guard: current };
+      };
       return { provider: {
         capabilities: { sources: ["memory", "sessions"] as const, pagination: false, candidates: [] as const, projectFilter: false },
         async search(request: { query: string; maxResults?: number; minScore?: number; cursor?: string; sources?: ("memory" | "sessions")[]; activeProjectKeys?: readonly string[] }) {
@@ -137,16 +134,13 @@ export function createProviderRuntime(
             }
           }
 
-          if (sources.includes("sessions") && canRecallSessions(context.authority)) {
-            const transcriptsDir = await transcriptsDirResolver(agentId);
-            if (transcriptsDir) {
-              const excludeSessionId = context.authority.kind === "session" ? context.authority.sessionId : undefined;
-              const sessionHits = await searchSessionTranscripts(transcriptsDir, request.query, excludeSessionId, limit);
-              current();
-              for (const hit of sessionHits) {
-                if (hit.score >= minScore) {
-                  hits.push({ reference: { providerId, id: hit.id }, excerpt: hit.text, score: hit.score, source: "session" });
-                }
+          const scope = sources.includes("sessions") ? sessionScope() : null;
+          if (scope) {
+            const sessionHits = await sessionRecall.search(scope, request.query, limit);
+            current();
+            for (const hit of sessionHits) {
+              if (hit.score >= minScore) {
+                hits.push({ reference: { providerId, id: hit.id }, excerpt: hit.text, score: hit.score, source: "session" });
               }
             }
           }
@@ -162,12 +156,9 @@ export function createProviderRuntime(
           const count = request.lines ?? 1000;
 
           if (request.reference.id.startsWith("session:")) {
-            if (!canRecallSessions(context.authority)) return { status: "not_found" as const };
-            const [, sessionId, messageId] = request.reference.id.split(":");
-            if (!sessionId || !messageId) return { status: "not_found" as const };
-            const transcriptsDir = await transcriptsDirResolver(agentId);
-            if (!transcriptsDir) return { status: "not_found" as const };
-            const message = await getSessionTranscriptMessage(transcriptsDir, sessionId, messageId);
+            const scope = sessionScope();
+            if (!scope) return { status: "not_found" as const };
+            const message = await sessionRecall.get(scope, request.reference.id);
             current();
             if (!message) return { status: "not_found" as const };
             return { status: "ok" as const, reference: { providerId, id: request.reference.id }, ...sliceLines(message.text, from, count) };
