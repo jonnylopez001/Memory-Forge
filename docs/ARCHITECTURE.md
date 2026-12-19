@@ -170,6 +170,42 @@ visibility and verifies the referenced line against its content digest.
 Transcript text is processed in memory for the request and never written
 to Qdrant.
 
+**Session matching is word-based, not semantic.** Transcripts are never
+embedded, by design, so a session hit's score is the fraction of the query's
+distinct words that appear in the line (`src/sessions.ts`). Words are
+lowercased runs of `a-z0-9`; there is no stemming, no synonyms, no stop-word
+list and no BM25 weighting. In practice:
+
+- A paraphrase does not match. "car" will not find "vehicle", and "deploying"
+  will not find "deploy".
+- Common words count as much as rare ones. A query sharing only "the" with a
+  line still scores above zero, and the protected recall path uses
+  `minScore` 0.
+- Text outside `a-z0-9` is not tokenized. Accented letters split words
+  (`café` → `caf`), and a query written entirely in a non-Latin script finds
+  no session hits.
+
+This makes session recall weaker than `forge_memory_recall`'s memory search.
+It finds earlier conversations that used the same words, not ones that
+discussed the same idea.
+
+**Mixed sources share one score list.** When a caller asks the provider for
+both `memory` and `sessions`, hits from each source are pushed into one list,
+sorted by raw `score` and cut to `maxResults`. The two scales are not
+comparable:
+
+| Source | `score` |
+|---|---|
+| `memory` (provider path) | Raw Qdrant cosine similarity of the query embedding. The provider does not apply the BM25 fusion, recency decay or MMR that `forge_memory_recall` uses (see the ranking pipeline above). |
+| `session` | Word-overlap fraction, 0–1, as described above. |
+
+The same `minScore` filters both. As a result, the interleaving between
+sources is not a relevance judgment: a line that shares every query word
+scores 1.0 and will outrank almost any memory hit. Each hit carries a
+`source` field (`"memory"` or `"session"`), and callers that need a
+meaningful order should rank or threshold each source separately. Active
+Memory's protected recall requests `sessions` only, so it is not affected.
+
 ## Controlled automation (Phase 5)
 
 Opt-in hooks (`src/lifecycle.ts`), both **off by default** via

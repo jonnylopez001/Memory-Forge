@@ -29,7 +29,7 @@ Build a local tarball from this checkout and install it on the Gateway host.
 npm ci
 npm run build
 npm pack
-openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.13-alpha.3.tgz
+openclaw plugins install npm-pack:./jonnylopez001-memory-forge-<version>.tgz  # the file npm pack printed
 ```
 
 Open **Memory Forge** from the Control UI’s **Pages** menu. Select an agent, search, and open a result to read the record. Use **Check providers** to check Qdrant and Ollama reachability and **Test embeddings** to verify that Ollama can generate a vector of the configured size. Forge must own the memory slot, and each agent you search needs a configured `providerOwnerNamespaces` entry. Open the Control UI from its Gateway over HTTPS or browser-trusted loopback.
@@ -98,6 +98,21 @@ With OpenClaw Active Memory enabled, allow `forge_memory_recall` in the agent’
 tool policy to let Active Memory search Forge-owned records in that agent’s owner
 namespace. Forge’s own automatic recall and capture hooks are off by default.
 Keep Forge’s `automation.autoRecall` off when Active Memory handles recall.
+
+### Remember across conversations
+
+When Active Memory’s “Remember across conversations” is on, Forge can also
+search the owner’s earlier private conversations with the same agent. Only the
+agent’s owner can use this, and only from a private direct chat. Transcripts are
+read live through the Gateway and are never copied into Qdrant.
+
+This search matches **words, not meaning**: it finds earlier messages that used
+the same words as the question, so a paraphrase (“car” vs “vehicle”) won’t
+match. Text outside a–z and 0–9 isn’t matched, so accented words only partly
+match and non-Latin scripts don’t match at all. Its scores aren’t comparable
+with memory-search scores. See
+[ARCHITECTURE.md](docs/ARCHITECTURE.md#cross-conversation-recall-sessions-source)
+for details.
 
 To pilot automatic capture, add `automation` under the Forge plugin config. Use
 the real runtime binding for one private owner route. Forge skips automation when
