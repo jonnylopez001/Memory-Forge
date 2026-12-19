@@ -234,14 +234,24 @@ function textErrorResult(name: string, message: string, code: string): ToolResul
  * so this helper stays free of module-level `runtime` references.
  */
 function assertOwnerAuthority(context: ToolContext, agentId: string | undefined, ownerNs: string | undefined): void {
+  if (!ownerNs) throw new Error("Memory access denied");
+  assertOwnerAudience(context, agentId);
+}
+
+/**
+ * The caller must be the agent's owner in an unsandboxed, still-current
+ * invocation. Protected session recall needs this as well: the host grants
+ * `conversationRecall` to any allowlisted direct chat, not only the owner's.
+ */
+function assertOwnerAudience(context: ToolContext, agentId: string | undefined): void {
   const audience = context.memoryAudience as ForgeAudience | undefined;
   if (
     typeof context.assertInvocationCurrent !== "function" ||
     typeof context.assertMemoryAudienceCurrent !== "function" ||
     audience?.kind !== "owner-private" ||
+    !agentId ||
     audience.agentId !== agentId ||
-    context.sandboxed !== false ||
-    !ownerNs
+    context.sandboxed !== false
   ) {
     throw new Error("Memory access denied");
   }
@@ -583,9 +593,8 @@ const plugin = {
                 const assertCurrent = () => {
                   signal?.throwIfAborted();
                   if (protectedRecall) {
-                    if (!agentId || context.sandboxed !== false || !context.assertInvocationCurrent ||
-                        p.namespace !== undefined) throw new Error("Memory access denied");
-                    context.assertInvocationCurrent();
+                    if (p.namespace !== undefined) throw new Error("Memory access denied");
+                    assertOwnerAudience(context, agentId);
                   } else {
                     assertOwnerAuthority(context, agentId, ownerNs);
                   }

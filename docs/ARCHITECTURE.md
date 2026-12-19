@@ -143,7 +143,10 @@ above) and `"sessions"` (the host's own session transcripts, scanned
 live — not ingested). Forge advertises both in `capabilities.sources`.
 
 **Authorization.** Forge requires an unsandboxed session with the host’s
-`conversationRecall` grant for `same-agent-private` and corpus `sessions`.
+`conversationRecall` grant for `same-agent-private` and corpus `sessions`,
+and the caller's memory audience must be the agent's own `owner-private`
+audience, re-checked throughout the call. The host grants recall to any
+allowlisted direct chat, so the grant alone does not establish the owner.
 Before reading transcript content, Forge checks the host’s session metadata
 for a private anchor and private candidate sessions belonging to the same
 agent. A candidate with a group or channel alias is excluded along with the

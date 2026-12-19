@@ -73,8 +73,20 @@ describe("host tool authorization boundary", () => {
     expect(fixtures.search).toHaveBeenCalledExactlyOnceWith({
       query: "fixture", maxResults: 5, minScore: 0, sources: ["sessions"],
     });
+    expect(allowed.assertMemoryAudienceCurrent).toHaveBeenCalled();
     fixtures.search.mockClear();
-    for (const denied of [{ ...allowed, sandboxed: true }, { ...allowed, assertInvocationCurrent: undefined }]) {
+    // The host grants conversationRecall to any allowlisted direct chat, so a
+    // non-owner audience with a valid grant must still be refused.
+    const guest = { kind: "conversation" as const, agentId: "zatch",
+      sessionKey: "agent:zatch:telegram:direct:guest", sessionId: "guest-id" };
+    for (const denied of [
+      { ...allowed, sandboxed: true },
+      { ...allowed, assertInvocationCurrent: undefined },
+      { ...allowed, memoryAudience: guest },
+      { ...allowed, memoryAudience: undefined },
+      { ...allowed, memoryAudience: { kind: "owner-private" as const, agentId: "other" } },
+      { ...allowed, assertMemoryAudienceCurrent: undefined },
+    ]) {
       expect((await tool(denied).execute("id", { query: "fixture" })).isError).toBe(true);
     }
     expect(fixtures.search).not.toHaveBeenCalled();

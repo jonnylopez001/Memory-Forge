@@ -122,6 +122,11 @@ describe("sessions source (cross-conversation recall)", () => {
       anchorSessionKey: "anchor-key", scope: "same-agent-private" as const, corpus: "configured" as const,
     } },
     { kind: "operator" as const, scopes: ["operator.admin"] },
+    // A granted pass from a non-owner direct chat must not reach the owner's sessions.
+    { ...grantedAuthority(), audience: { kind: "conversation" as const, agentId: "zatch",
+      sessionKey: "agent:zatch:telegram:direct:guest", sessionId: "guest-id" } },
+    { ...grantedAuthority(), audience: undefined },
+    { ...grantedAuthority(), audience: { kind: "owner-private" as const, agentId: "other" } },
   ])("does not read session history without the appropriate host grant", async (authority) => {
     const recall = mockRecall();
     const { provider } = await createProviderRuntime(backend(), { zatch: namespace }, undefined, recall)

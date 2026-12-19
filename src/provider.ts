@@ -104,7 +104,9 @@ export function createProviderRuntime(
       current();
       const sessionScope = () => {
         const authority = context.authority;
+        // Owner only: the host grants conversationRecall to any allowlisted direct chat.
         if (authority.kind !== "session" || authority.sandboxed !== false ||
+            authority.audience?.kind !== "owner-private" || authority.audience.agentId !== agentId ||
             authority.conversationRecall?.scope !== "same-agent-private" ||
             authority.conversationRecall.corpus !== "sessions") return null;
         return { agentId, sessionId: authority.sessionId,
