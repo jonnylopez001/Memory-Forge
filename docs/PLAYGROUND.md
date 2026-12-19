@@ -40,7 +40,7 @@ documents — those live only in the archive.
      `src/status.ts` (`PLUGIN_VERSION`)
    - update `openclaw.build.openclawVersion` / `pluginSdkVersion` to the
      target OpenClaw SDK version
-   - run `npm ci --legacy-peer-deps && npm run build && npm test`
+   - run `npm ci && npm run build && npm test` (`.npmrc` sets `legacy-peer-deps`)
    - `npm run build:ui` rewrites the `controlUi` block in
      `openclaw.plugin.json` with the new content hash — commit that too
    - commit, tag `v<version>`, and push the branch and tag

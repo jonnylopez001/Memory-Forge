@@ -26,7 +26,7 @@ vector dimensions as any existing collection you want Forge to search.
 Build a local tarball from this checkout and install it on the Gateway host.
 
 ```bash
-npm ci --legacy-peer-deps
+npm ci
 npm run build
 npm pack
 openclaw plugins install npm-pack:./jonnylopez001-memory-forge-2026.12.13-alpha.3.tgz
@@ -146,7 +146,7 @@ openclaw gateway call memory-qdrant-forge.import --params '{"maxRecords":10}'
 ## Development
 
 ```bash
-npm ci --legacy-peer-deps
+npm ci
 npm test -- --no-file-parallelism
 npm run typecheck
 npm run build
