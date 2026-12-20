@@ -38,6 +38,37 @@ function tokenize(text: string): Set<string> {
   return new Set(text.toLowerCase().match(/[a-z0-9]+/g) ?? []);
 }
 
+/**
+ * Words that carry no topic on their own: common English function words,
+ * contraction fragments, and the phrasing people use when asking to recall
+ * something ("remember what we said earlier"). Without this, a line sharing
+ * only "the" with the query was a hit.
+ */
+const STOP_WORDS = new Set([
+  "a", "about", "above", "after", "again", "against", "all", "am", "an", "and", "any", "are", "as", "at",
+  "be", "because", "been", "before", "being", "below", "between", "both", "but", "by",
+  "can", "could", "did", "do", "does", "doing", "down", "during", "each", "few", "for", "from", "further",
+  "had", "has", "have", "having", "he", "her", "here", "hers", "herself", "him", "himself", "his", "how",
+  "i", "if", "in", "into", "is", "it", "its", "itself", "just", "me", "more", "most", "my", "myself",
+  "no", "nor", "not", "now", "of", "off", "on", "once", "only", "or", "other", "our", "ours", "ourselves",
+  "out", "over", "own", "same", "she", "should", "so", "some", "such",
+  "than", "that", "the", "their", "theirs", "them", "themselves", "then", "there", "these", "they",
+  "this", "those", "through", "to", "too", "under", "until", "up", "very",
+  "was", "we", "were", "what", "when", "where", "which", "while", "who", "whom", "why", "will", "with",
+  "would", "you", "your", "yours", "yourself", "yourselves",
+  // contraction fragments: don't, I'll, we're, I've, it's, I'd, I'm
+  "don", "doesn", "didn", "isn", "wasn", "aren", "weren", "won", "wouldn", "couldn", "shouldn",
+  "ll", "re", "ve", "d", "m", "s", "t",
+  // recall phrasing
+  "remember", "recall", "said", "say", "told", "tell", "talked", "talk", "mentioned", "mention",
+  "earlier", "previously", "ago", "conversation", "chat",
+]);
+
+/** Query words that can identify a topic; single characters and stop words are dropped. */
+function queryTerms(query: string): Set<string> {
+  return new Set([...tokenize(query)].filter((term) => term.length > 1 && !STOP_WORDS.has(term)));
+}
+
 async function guardedRead<T>(guard: () => void, read: () => Promise<T>): Promise<T | null> {
   guard();
   try {
@@ -114,7 +145,7 @@ export function createSessionRecall(
 
   return {
     async search(scope: SessionRecallScope, query: string, limit: number) {
-      const terms = tokenize(query);
+      const terms = queryTerms(query);
       if (!terms.size) return [];
       const found = await inventory(scope);
       if (!found) return [];

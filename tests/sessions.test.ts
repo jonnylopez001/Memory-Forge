@@ -49,6 +49,20 @@ describe("host SDK session recall", () => {
     expect(await recall.get(scope, hits[0].id)).toBeNull();
   });
 
+  it("ignores stop words and recall phrasing when scoring", async () => {
+    const { recall, sdk } = setup();
+    // Only "the" and "is" overlap with the owner line; that is not a match.
+    expect(await recall.search(scope, "what is the weather", 5)).toEqual([]);
+    // Scores count topic words only: both of them match here.
+    const [hit] = await recall.search(scope, "do you remember what I said about the deployment runbook?", 5);
+    expect(hit).toMatchObject({ text: "The deployment runbook is in the ops repository.", score: 1 });
+    expect((await recall.search(scope, "ops weather", 5))[0]?.score).toBe(0.5);
+    // A query with no topic words never reaches the host SDK.
+    sdk.listSessionTranscriptCorpusEntriesForAgent.mockClear();
+    expect(await recall.search(scope, "Do you remember what we said earlier? It's in there.", 5)).toEqual([]);
+    expect(sdk.listSessionTranscriptCorpusEntriesForAgent).not.toHaveBeenCalled();
+  });
+
   it.each([
     { agentId: "main" },
     { artifactKind: "retained-session" },

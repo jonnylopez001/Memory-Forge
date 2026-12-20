@@ -172,15 +172,20 @@ to Qdrant.
 
 **Session matching is word-based, not semantic.** Transcripts are never
 embedded, by design, so a session hit's score is the fraction of the query's
-distinct words that appear in the line (`src/sessions.ts`). Words are
-lowercased runs of `a-z0-9`; there is no stemming, no synonyms, no stop-word
-list and no BM25 weighting. In practice:
+distinct *topic words* that appear in the line (`src/sessions.ts`). Words are
+lowercased runs of `a-z0-9`. Before scoring, the query drops single
+characters and a fixed stop-word list: common English function words,
+contraction fragments, and recall phrasing such as "remember", "said" and
+"earlier". There is no stemming, no synonyms and no BM25 weighting. In
+practice:
 
 - A paraphrase does not match. "car" will not find "vehicle", and "deploying"
   will not find "deploy".
-- Common words count as much as rare ones. A query sharing only "the" with a
-  line still scores above zero, and the protected recall path uses
-  `minScore` 0.
+- Sharing only common words is not a match. "What is the weather" does not
+  hit a line about "the runbook", and a query with no topic words (such as
+  "do you remember what we said?") returns nothing without reading any
+  session. Every remaining topic word counts equally, and the protected
+  recall path still uses `minScore` 0, so one shared topic word is a hit.
 - Text outside `a-z0-9` is not tokenized. Accented letters split words
   (`café` → `caf`), and a query written entirely in a non-Latin script finds
   no session hits.
