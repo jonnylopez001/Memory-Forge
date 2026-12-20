@@ -57,7 +57,7 @@ import {
   type ReconcileStatus,
 } from "./consolidation-schedule.js";
 import { createSessionRecall } from "./sessions.js";
-import { loadOwnerTranscriptLines } from "./transcripts-sdk.js";
+import { loadOwnerTranscriptLines, setSessionsSdkLogger } from "./transcripts-sdk.js";
 
 const PLUGIN_ID = "memory-qdrant-forge";
 const AdminImportInputSchema = z.object({
@@ -271,6 +271,7 @@ const plugin = {
   register(api: PluginApi): void {
     const log = api.logger;
     log.info?.(`${PLUGIN_ID} v${PLUGIN_VERSION} booting`);
+    setSessionsSdkLogger(log);
 
     const result = loadConfig(api.pluginConfig);
     if (!result.ok) {

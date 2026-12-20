@@ -162,7 +162,9 @@ in read-only mode and read their transcripts, including SQLite-backed
 sessions. It considers up to 20 recent sessions, skips transcripts over
 8 MiB, and scores up to 2,000 lines per query. Archived, deleted, reset,
 checkpoint, cron, and dreaming transcripts are excluded. A missing or
-incompatible session SDK yields zero transcript hits.
+incompatible session SDK yields zero transcript hits; Forge logs one warning
+with the reason and retries the load at most once a minute, logging again when it
+recovers.
 
 **Search and lookup.** Search scores lexical overlap on owner-authored
 lines that pass Forge’s safety screening. A record lookup rechecks

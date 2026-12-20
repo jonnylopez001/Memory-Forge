@@ -20,13 +20,64 @@ type HostSdk = typeof import("openclaw/plugin-sdk/memory-core-host-engine-sessio
 
 export type SessionsSdk = Pick<HostSdk, "listSessionTranscriptCorpusEntriesForAgent" | "buildSessionEntry">;
 
-let sessionsSdk: Promise<HostSdk | null> | undefined;
+type SdkLogger = { warn?: (message: string) => void; info?: (message: string) => void };
+
+/** Retry a failed SDK load at most this often, so one bad start does not disable recall until restart. */
+export const SESSIONS_SDK_RETRY_MS = 60_000;
+
+/**
+ * Loads the host session SDK. A success is cached for the process. A failure
+ * is cached for `retryMs` and then retried on the next call. The first failure
+ * in a run of failures is logged once, so an unavailable SDK does not look
+ * like "no matching sessions"; a later recovery is logged too.
+ */
+export function createSessionsSdkLoader(
+  importSdk: () => Promise<Partial<HostSdk>> = () => import("openclaw/plugin-sdk/memory-core-host-engine-sessions"),
+  options: { retryMs?: number; now?: () => number; logger?: () => SdkLogger | undefined } = {},
+): () => Promise<HostSdk | null> {
+  const { retryMs = SESSIONS_SDK_RETRY_MS, now = Date.now, logger = () => undefined } = options;
+  let pending: Promise<HostSdk | null> | undefined;
+  let failedAt: number | undefined;
+  let warned = false;
+  return () => {
+    if (pending && (failedAt === undefined || now() - failedAt < retryMs)) return pending;
+    failedAt = undefined;
+    pending = importSdk()
+      .then((sdk) => {
+        if (typeof sdk.listSessionTranscriptCorpusEntriesForAgent !== "function" ||
+            typeof sdk.buildSessionEntry !== "function") {
+          throw new Error("required session functions are missing");
+        }
+        if (warned) logger()?.info?.("host session SDK available again; session recall restored");
+        warned = false;
+        return sdk as HostSdk;
+      })
+      .catch((err: unknown) => {
+        failedAt = now();
+        if (!warned) {
+          warned = true;
+          logger()?.warn?.(
+            "host session SDK unavailable; session recall and transcript consolidation will return nothing " +
+            `until it loads (retrying every ${Math.round(retryMs / 1000)}s): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        return null;
+      });
+    return pending;
+  };
+}
+
+let sessionsSdkLogger: SdkLogger | undefined;
+
+/** Called once at plugin registration so SDK load failures reach the Gateway log. */
+export function setSessionsSdkLogger(logger: SdkLogger | undefined): void {
+  sessionsSdkLogger = logger;
+}
+
+const defaultLoader = createSessionsSdkLoader(undefined, { logger: () => sessionsSdkLogger });
 
 export function loadSessionsSdk(): Promise<HostSdk | null> {
-  return sessionsSdk ??= import("openclaw/plugin-sdk/memory-core-host-engine-sessions")
-    .then((sdk) => typeof sdk.listSessionTranscriptCorpusEntriesForAgent === "function" &&
-      typeof sdk.buildSessionEntry === "function" ? sdk : null)
-    .catch(() => null);
+  return defaultLoader();
 }
 
 export function sessionEntryOptions(entry: SessionTranscriptCorpusEntry): SessionEntryOptions {
