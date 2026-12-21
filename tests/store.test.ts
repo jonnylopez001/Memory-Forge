@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 import { executeStore, KeyedMutex } from "../src/store.js";
 import type { VectorOps } from "../src/vectors.js";
@@ -118,6 +118,43 @@ describe("executeStore", () => {
     );
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe("secret_detected");
+  });
+
+  it.each([
+    ["tags", { tags: ["ok", "AKIA1234567890ABCDEF"] }],
+    ["sourceRef", { sourceRef: "token: 'abcdefghijklmnop1234'" }],
+    ["sourceSessionId", { sourceSessionId: "ghp_" + "a".repeat(36) }],
+  ] as const)("rejects a secret in %s before embedding or writing", async (field, metadata) => {
+    const { vectors, upserts } = makeVectors();
+    const embedding = makeEmbedding();
+    const embed = vi.spyOn(embedding, "embed");
+    const result = await executeStore(
+      { namespace: "agent=main:user=jonathan", text: "the user prefers dark mode", category: "preference", ...metadata },
+      { config: makeConfig(), embedding, vectors },
+    );
+    expect(result).toMatchObject({ ok: false, code: "secret_detected" });
+    if (!result.ok) expect(result.message).toMatch(new RegExp(`^${field} matched `));
+    expect(embed).not.toHaveBeenCalled();
+    expect(upserts).toHaveLength(0);
+  });
+
+  it("still stores Forge's own consolidation and session references", async () => {
+    const { vectors, upserts } = makeVectors();
+    const result = await executeStore(
+      {
+        namespace: "agent=main:user=jonathan",
+        text: "the user prefers dark mode",
+        category: "preference",
+        tags: ["ui", "consolidated"],
+        source: "consolidation",
+        sourceSessionId: "agent:zatch:discord:direct:414632915650084867",
+        sourceRef: "consolidation:47074fd8-3188-4096-9f04-e828cf0e1ca4;evidence=" +
+          "record:11111111-1111-4111-8111-111111111111,session:c0c29dbf-16d3-4a0a-abd4-081e0e041cda",
+      },
+      { config: makeConfig(), embedding: makeEmbedding(), vectors },
+    );
+    expect(result.ok).toBe(true);
+    expect(upserts).toHaveLength(1);
   });
 
   it("quarantines prompt-injection attempts", async () => {

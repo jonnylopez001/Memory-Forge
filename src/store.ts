@@ -22,6 +22,7 @@ import { MemoryInputSchema, type MemoryInput, type MemoryRecord } from "./schema
 import { buildNamespace, parseNamespace, NamespaceError } from "./namespace.js";
 import {
   classifyInjection,
+  findMetadataSecret,
   toMemoryToolRecord,
   rejectSecrets,
   shouldQuarantine,
@@ -175,6 +176,15 @@ export async function executeStore(
       };
     }
     throw err;
+  }
+  // Tags and source references are persisted too, so they get the same check.
+  const metadataLeak = findMetadataSecret(input);
+  if (metadataLeak) {
+    return {
+      ok: false,
+      code: "secret_detected",
+      message: `${metadataLeak.field} matched ${metadataLeak.pattern}`,
+    };
   }
 
   // 4. Classify prompt-injection risk; quarantine medium/high.

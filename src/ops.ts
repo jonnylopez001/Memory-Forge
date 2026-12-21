@@ -33,7 +33,7 @@ import { z } from "zod";
 import type { PluginConfig } from "./config.js";
 import type { MemoryRecord } from "./schema.js";
 import { buildNamespace, parseNamespace, NamespaceError } from "./namespace.js";
-import { rejectSecrets, SecretLeakError, classifyInjection, shouldQuarantine, toMemoryToolRecord } from "./safety.js";
+import { rejectSecrets, SecretLeakError, classifyInjection, findMetadataSecret, shouldQuarantine, toMemoryToolRecord } from "./safety.js";
 import { EmbeddingError } from "./errors.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 import type { VectorOps } from "./vectors.js";
@@ -494,6 +494,16 @@ export async function executeUpdate(
         message: `record ${existing.id} was superseded by ${successor.id}; update the head instead`,
       };
     }
+  }
+
+  // New tags are persisted with the record, so reject secrets in them too.
+  const metadataLeak = input.tags === undefined ? null : findMetadataSecret({ tags: input.tags });
+  if (metadataLeak) {
+    return {
+      ok: false,
+      code: "secret_detected",
+      message: `${metadataLeak.field} matched ${metadataLeak.pattern}`,
+    };
   }
 
   // If text changed, redo secret + embedding + contentHash.

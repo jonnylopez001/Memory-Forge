@@ -298,7 +298,7 @@ reports the schedule, cron reconciliation state and each agent's last run.
 
 ## Safety controls (initial set)
 
-- **Reject before embedding** — passwords, API keys, tokens, private keys, certificate key material, full connection strings. Detection runs before the embedding call.
+- **Reject before embedding** — passwords, API keys, tokens, private keys, certificate key material, full connection strings. Detection runs before the embedding call, on the text and on every persisted metadata string: tags, `sourceRef` and `sourceSessionId` on store, and new tags on update. The error names the field and the matched pattern, never the value. Import already screens metadata.
 - **Prompt-injection scan** — on every `forge_memory_store` input and every recall output. High-risk content is quarantined, not auto-stored.
 - **No secret material in vectors** — the vector representation itself can leak semantic info; secret-like text is never allowed to reach the embedder.
 - **Namespace isolation** — enforced in the Qdrant query predicate, not as a post-filter.

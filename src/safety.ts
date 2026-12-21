@@ -71,6 +71,36 @@ export function rejectSecrets(text: string): void {
   }
 }
 
+/**
+ * The first persisted metadata field that matches a secret pattern, or null.
+ * Tags and source references are stored in Qdrant next to the text, so they
+ * get the same write-time rejection as the text; read-time screening alone
+ * would still leave the secret in the collection and its backups.
+ */
+export function findMetadataSecret(meta: {
+  tags?: readonly string[];
+  sourceRef?: string;
+  sourceSessionId?: string;
+}): { field: "tags" | "sourceRef" | "sourceSessionId"; pattern: string } | null {
+  const fields: Array<["tags" | "sourceRef" | "sourceSessionId", readonly (string | undefined)[]]> = [
+    ["tags", meta.tags ?? []],
+    ["sourceRef", [meta.sourceRef]],
+    ["sourceSessionId", [meta.sourceSessionId]],
+  ];
+  for (const [field, values] of fields) {
+    for (const value of values) {
+      if (typeof value !== "string") continue;
+      try {
+        rejectSecrets(value);
+      } catch (err) {
+        if (err instanceof SecretLeakError) return { field, pattern: err.matchedPattern };
+        throw err;
+      }
+    }
+  }
+  return null;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Prompt-injection scan                                                      */
 /* -------------------------------------------------------------------------- */

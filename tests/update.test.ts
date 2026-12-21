@@ -83,4 +83,14 @@ describe("update safety", () => {
     expect(deps.embedding.embed).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
   });
+
+  it("rejects a secret in new tags before embedding or writing", async () => {
+    const { upsert, deps, records } = setup();
+    const result = await executeUpdate(
+      { namespace, id, text: "Revised memory", tags: ["ok", "AKIA1234567890ABCDEF"] }, deps);
+    expect(result).toMatchObject({ ok: false, code: "secret_detected", message: "tags matched aws_access_key" });
+    expect(deps.embedding.embed).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(records.get(id)!.tags).toEqual([]);
+  });
 });
