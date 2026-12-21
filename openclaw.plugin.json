@@ -1,7 +1,7 @@
 {
   "id": "memory-qdrant-forge",
   "name": "Memory Forge (Qdrant)",
-  "version": "2026.12.17",
+  "version": "2026.12.17-1",
   "description": "Independent OpenClaw memory plugin backed by Qdrant and Ollama. Owns the memory slot and stores new memories in a Forge-owned Qdrant collection; can also search selected existing collections with read-only access and namespace filtering.",
   "kind": "memory",
   "categories": [
