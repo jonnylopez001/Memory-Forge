@@ -49,6 +49,27 @@ the same canonical namespace and deletion predicate as owned reads. Legacy recor
 without compatible namespace payloads are excluded until an explicit import/adapter
 maps them; compatible embeddings alone do not establish access scope.
 
+**Read adapters (`readOnlyAdapters`).** A collection listed in both `readOnlySources` and
+`readOnlyAdapters` is searched in place by the memory provider (`src/provider-backend.ts`),
+which serves `forge_memory_recall`, Active Memory and the Gateway `memory.search` v2 method.
+Access rules:
+
+- Adapted points are read only when the requested namespace is exactly the agent's configured
+  owner namespace (`providerOwnerNamespaces`). Project and other sub-namespaces see none.
+- The Qdrant query filters on `agentField` = that agent. The payload is checked again on read.
+- Points whose `sourceField` starts with an `excludeSourcePrefixes` entry are dropped after the
+  query, which over-fetches 3× the candidate limit to compensate. A point missing the source
+  field is dropped when any prefix is configured.
+- Text passes the same secret and injection screening as owned records (`isSafeRecallText`).
+- Hits use the reference `ro:<collection>:<pointId>`, and `get` re-applies every rule above.
+- A failing legacy collection yields no adapted hits. It never fails owned recall.
+- Nothing is copied into the owned collection, so the legacy pipeline stays the source of truth
+  for those points. Adapted and owned hits are merged by raw cosine score (same embedder).
+
+Live configuration (2026-12-22): `openclaw-memories` is adapted with `agentField: "agent"` and
+`excludeSourcePrefixes: ["dreaming/"]`. 39% of that collection is memory-core dreaming staging
+text indexed by the custom reconcile pipeline.
+
 ## Namespace policy
 
 Every memory record (in our own collection) carries a namespace string.
@@ -112,7 +133,12 @@ a verified profile. It previews by default and imports only configured sources.
 
 ## Ranking pipeline (Phase 4)
 
-`forge_memory_recall` orders results per bucket (owned / external-readonly) in
+> **Not on the tool path (2026-12-22).** Since `1e59c1f`, `forge_memory_recall` calls the memory
+> provider (`src/provider-backend.ts`), which orders by raw cosine score. The pipeline below lives
+> in `executeRecall` (`src/recall.ts`), which no shipped code path calls. Restoring it on the
+> provider path is tracked separately.
+
+`executeRecall` orders results per bucket (owned / external-readonly) in
 four steps (`src/ranking.ts`):
 
 1. **Dense** — Qdrant cosine similarity over the namespace-filtered search

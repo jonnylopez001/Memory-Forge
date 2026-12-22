@@ -3,10 +3,79 @@ import type { EmbeddingProvider } from "./embeddings.js";
 import { getCollectionSummary, probeQdrant, type QdrantHandle } from "./qdrant.js";
 import type { VectorOps } from "./vectors.js";
 import type { ProviderBackend } from "./provider.js";
-import { isRecallable, rejectSecrets } from "./safety.js";
+import { isRecallable, isSafeRecallText, rejectSecrets } from "./safety.js";
+import { canonicalizeNamespace, parseNamespace } from "./namespace.js";
 
-/** Read only Forge-owned records; legacy source collections are not exposed. */
+/** Reference prefix for hits read in place from an adapted legacy collection. */
+export const READONLY_REFERENCE_PREFIX = "ro:";
+
+type Adapter = {
+  collection: string;
+  agentField: string;
+  sourceField: string;
+  excludeSourcePrefixes: readonly string[];
+};
+
+type Candidate = { id: string; text: string; score: number };
+
+/**
+ * Read Forge-owned records, plus legacy collections that have a configured
+ * read adapter. Adapted points are visible only to the agent's own configured
+ * owner namespace and are never copied into the owned collection.
+ */
 export function createProviderBackend(config: PluginConfig, embedding: EmbeddingProvider, vectors: VectorOps, qdrant: QdrantHandle): ProviderBackend {
+  const adapters: Adapter[] = Object.entries(config.readOnlyAdapters ?? {})
+    .filter(([collection]) => (config.readOnlySources ?? []).includes(collection))
+    .map(([collection, a]) => ({ collection, ...a }));
+
+  /** The agent whose configured owner namespace is exactly `namespace`, else null. */
+  const ownerAgentFor = (namespace: string): string | null => {
+    try {
+      const agent = parseNamespace(namespace).agent;
+      const owners = config.providerOwnerNamespaces ?? {};
+      if (!agent || !Object.hasOwn(owners, agent)) return null;
+      return canonicalizeNamespace(owners[agent], config) === namespace ? agent : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Screened text of an adapted point, or null when it must not be exposed. */
+  const admit = (adapter: Adapter, agent: string, payload: Record<string, unknown> | null | undefined): string | null => {
+    if (!payload || payload[adapter.agentField] !== agent) return null;
+    const source = payload[adapter.sourceField];
+    if (adapter.excludeSourcePrefixes.length > 0 &&
+        (typeof source !== "string" || adapter.excludeSourcePrefixes.some((prefix) => source.startsWith(prefix)))) return null;
+    const text = payload.text;
+    return isSafeRecallText(text) ? text : null;
+  };
+
+  const searchAdapted = async (agent: string, vector: number[], candidateLimit: number, minScore: number): Promise<Candidate[]> => {
+    const perSource = await Promise.all(adapters.map(async (adapter) => {
+      try {
+        // Over-fetch: excluded sources are dropped after the query.
+        const response = await qdrant.raw.query(adapter.collection, {
+          query: vector,
+          limit: Math.min(100, candidateLimit * 3),
+          score_threshold: minScore,
+          filter: { must: [{ key: adapter.agentField, match: { value: agent } }] },
+          with_payload: true,
+          with_vector: false,
+        });
+        const out: Candidate[] = [];
+        for (const point of response.points) {
+          const text = admit(adapter, agent, point.payload as Record<string, unknown> | null | undefined);
+          if (text !== null) out.push({ id: `${READONLY_REFERENCE_PREFIX}${adapter.collection}:${String(point.id)}`, text, score: Number(point.score) });
+        }
+        return out;
+      } catch {
+        // A failing legacy collection must not break recall of owned records.
+        return [];
+      }
+    }));
+    return perSource.flat();
+  };
+
   return {
     async search(namespace, query, limit, minScore, guard) {
       rejectSecrets(query);
@@ -19,26 +88,51 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
       const hits = await vectors.searchByVector(namespace, vector, { limit: candidateLimit, minimumScore: minScore });
       guard();
 
+      const candidates: Candidate[] = [];
+      for (const { record, score } of hits) {
+        if (record.namespace === namespace && isRecallable(record)) candidates.push({ id: record.id, text: record.text, score });
+      }
+      const agent = adapters.length > 0 ? ownerAgentFor(namespace) : null;
+      if (agent) {
+        candidates.push(...await searchAdapted(agent, vector, candidateLimit, minScore));
+        guard();
+      }
+      // Stable: owned records keep their position on equal scores.
+      candidates.sort((a, b) => b.score - a.score);
+
       const ids = new Set<string>();
       const texts = new Set<string>();
       const results: Array<{ id: string; text: string; score: number }> = [];
-      for (const { record, score } of hits) {
-        if (!Number.isFinite(score) || score < minScore ||
-            record.namespace !== namespace || !isRecallable(record) ||
-            ids.has(record.id) || texts.has(record.text)) continue;
-        ids.add(record.id);
-        texts.add(record.text);
-        results.push({
-          id: record.id,
-          text: record.text.slice(0, config.retrieval.maxInjectedChars),
-          score,
-        });
+      for (const { id, text, score } of candidates) {
+        if (!Number.isFinite(score) || score < minScore || ids.has(id) || texts.has(text)) continue;
+        ids.add(id);
+        texts.add(text);
+        results.push({ id, text: text.slice(0, config.retrieval.maxInjectedChars), score });
         if (results.length === limit) break;
       }
       return results;
     },
     async get(namespace, id, guard) {
       guard();
+      if (id.startsWith(READONLY_REFERENCE_PREFIX)) {
+        const rest = id.slice(READONLY_REFERENCE_PREFIX.length);
+        const split = rest.lastIndexOf(":");
+        const adapter = split > 0 ? adapters.find((a) => a.collection === rest.slice(0, split)) : undefined;
+        const agent = ownerAgentFor(namespace);
+        const rawPointId = split > 0 ? rest.slice(split + 1) : "";
+        if (!adapter || !agent || !rawPointId) return null;
+        const pointId = /^\d+$/.test(rawPointId) ? Number(rawPointId) : rawPointId;
+        let points;
+        try {
+          points = await qdrant.raw.retrieve(adapter.collection, { ids: [pointId], with_payload: true, with_vector: false });
+        } catch {
+          return null;
+        }
+        guard();
+        const point = points.find((p) => String(p.id) === rawPointId);
+        const text = point ? admit(adapter, agent, point.payload as Record<string, unknown> | null | undefined) : null;
+        return text === null ? null : { id, text };
+      }
       const record = await vectors.getById(namespace, id);
       guard();
       return record && record.id === id && record.namespace === namespace && isRecallable(record)

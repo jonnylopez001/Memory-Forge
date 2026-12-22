@@ -107,6 +107,38 @@
           "minLength": 1
         }
       },
+      "readOnlyAdapters": {
+        "default": {},
+        "type": "object",
+        "propertyNames": {
+          "type": "string",
+          "minLength": 1
+        },
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "agentField": {
+              "default": "agent",
+              "type": "string",
+              "minLength": 1
+            },
+            "sourceField": {
+              "default": "source",
+              "type": "string",
+              "minLength": 1
+            },
+            "excludeSourcePrefixes": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
       "providerOwnerNamespaces": {
         "default": {},
         "type": "object",

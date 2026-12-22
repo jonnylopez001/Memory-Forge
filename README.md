@@ -72,8 +72,23 @@ Use HTTPS for remote Qdrant and Ollama endpoints. Ollama accepts HTTP on loopbac
 Supply the Qdrant API key in the Gateway’s environment.
 Forge uses the `openclaw_memory_forge_active` collection alias by default. Add
 collection names to `readOnlySources` to search existing data with matching
-namespace tags. Unscoped legacy records need an explicit import mapping before
-they can be recalled in a Forge namespace.
+namespace tags. Unscoped legacy records need an explicit import mapping, or a
+read adapter, before they can be recalled in a Forge namespace.
+
+A read adapter searches a legacy collection in place, without copying it. A
+point is visible only to the configured owner namespace of the agent named in
+its `agentField`, and points whose `sourceField` starts with an excluded prefix
+are skipped:
+
+```json5
+{
+  readOnlySources: ["openclaw-memories"],
+  readOnlyAdapters: {
+    "openclaw-memories": { agentField: "agent", sourceField: "source", excludeSourcePrefixes: ["dreaming/"] },
+  },
+  providerOwnerNamespaces: { main: "agent=main:user=jonathan" },
+}
+```
 
 ## Verify the running Gateway
 

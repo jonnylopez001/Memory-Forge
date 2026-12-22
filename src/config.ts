@@ -45,6 +45,24 @@ export const PluginConfigSchema = z.object({
     timeoutMs: z.number().int().positive().max(2_147_483_647).default(15_000),
   }),
   readOnlySources: z.array(z.string().min(1)).default([]),
+  /**
+   * Live read adapters for legacy collections that carry an agent field but
+   * no Forge namespace. A collection listed here (and in `readOnlySources`)
+   * is searched in place by the memory provider: a point is visible only to
+   * the configured owner namespace of the agent named in `agentField`, and
+   * points whose `sourceField` starts with an excluded prefix are dropped.
+   * Nothing is copied into the owned collection.
+   */
+  readOnlyAdapters: z
+    .record(
+      z.string().min(1),
+      z.object({
+        agentField: z.string().min(1).default("agent"),
+        sourceField: z.string().min(1).default("source"),
+        excludeSourcePrefixes: z.array(z.string().min(1)).default([]),
+      }).strict(),
+    )
+    .default({}),
   /** Explicit owner-private namespace per agent; no implicit access. */
   providerOwnerNamespaces: z.record(z.string().min(1), z.string().min(1)).default({}),
   /**
