@@ -35,14 +35,7 @@ import { EmbeddingError } from "./errors.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 import type { VectorOps } from "./vectors.js";
 import { pointToRecord, buildNamespaceFilter } from "./vectors.js";
-import {
-  bm25Scores,
-  fuseHybrid,
-  mmrSelect,
-  normalize01,
-  temporalDecay,
-  tokenize,
-} from "./ranking.js";
+import { rankHybrid } from "./ranking.js";
 
 /* -------------------------------------------------------------------------- */
 /* Input schema (extends MemoryInputSchema — but recall uses different fields)*/
@@ -313,42 +306,17 @@ function orderBucket(
   query: string,
   settings: RetrievalSettings,
 ): RecallHit[] {
-  if (hits.length <= 1) return hits;
-
-  const byIndex = hits.map((_, i) => i);
-  const denseRanked = [...byIndex].sort((a, b) => hits[b].score - hits[a].score);
-
-  const lexicalScores = bm25Scores(
-    tokenize(query),
-    hits.map((hit) => tokenize(hit.record.text)),
+  const order = rankHybrid(
+    hits.map((hit) => ({
+      text: hit.record.text,
+      score: hit.score,
+      embedding: hit.record.embedding,
+      updatedAt: hit.record.updatedAt,
+    })),
+    query,
+    settings,
   );
-
-  // Fuse along the dense ranking so scores line up with candidate order.
-  const fused = fuseHybrid(
-    denseRanked.map((i) => hits[i].score),
-    denseRanked.map((i) => lexicalScores[i]),
-    settings.lexicalWeight,
-  );
-
-  // Recency decay (opt-in, disabled unless temporalHalfLifeDays is set):
-  // applied after fusion so dense+lexical relevance is scaled, not replaced.
-  const decayed = fused.map(
-    (score, i) =>
-      score *
-      temporalDecay(hits[denseRanked[i]].record.updatedAt, settings.temporalHalfLifeDays),
-  );
-
-  const order = mmrSelect(
-    normalize01(decayed),
-    // Align with the fused/relevance order above (dense-ranked), not the
-    // original hits order.
-    denseRanked.map((i) => hits[i].record.embedding),
-    settings.mmrLambda,
-    hits.length,
-  );
-  // MMR indices are positions in the dense-ranked alignment, not the
-  // original hits order — remap before returning.
-  return order.map((i) => hits[denseRanked[i]]);
+  return order.map((i) => hits[i]);
 }
 
 function truncateText(

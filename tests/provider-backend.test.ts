@@ -60,6 +60,35 @@ describe("provider backend", () => {
     expect(vectors.searchByVector).not.toHaveBeenCalled();
   });
 
+  describe("hybrid ranking", () => {
+    const rank = async (rows: Array<{ record: unknown; score: number }>, query: string, retrieval = {}) => {
+      const vectors = { searchByVector: vi.fn().mockResolvedValue(rows) };
+      const embedding = { embed: vi.fn().mockResolvedValue({ vectors: [[1, 0]] }) };
+      const config = { ...TEST_CONFIG, retrieval: { ...TEST_CONFIG.retrieval, ...retrieval } };
+      return createProviderBackend(config, embedding as never, vectors as never, {} as never).search(namespace, query, 3, 0, () => {});
+    };
+
+    it("lifts an exact keyword match above a slightly closer dense neighbour and keeps the cosine score", async () => {
+      const hits = await rank([
+        { record: record("general notes about browsers", { id: "dense", embedding: [1, 0] }), score: 0.72 },
+        { record: record("camofox crash telemetry is off", { id: "keyword", embedding: [0, 1] }), score: 0.7 },
+      ], "camofox telemetry", { lexicalWeight: 0.3, mmrLambda: 1 });
+      expect(hits).toEqual([
+        { id: "keyword", text: "camofox crash telemetry is off", score: 0.7 },
+        { id: "dense", text: "general notes about browsers", score: 0.72 },
+      ]);
+    });
+
+    it("demotes a near-duplicate when tuned for diversity", async () => {
+      const hits = await rank([
+        { record: record("deploy runbook, part one", { id: "a", embedding: [1, 0] }), score: 0.9 },
+        { record: record("deploy runbook, part one again", { id: "a2", embedding: [1, 0.01] }), score: 0.89 },
+        { record: record("rollback steps", { id: "b", embedding: [0, 1] }), score: 0.8 },
+      ], "unrelated", { lexicalWeight: 0, mmrLambda: 0.3 });
+      expect(hits.map(({ id }) => id)).toEqual(["a", "b", "a2"]);
+    });
+  });
+
   describe("legacy read adapter", () => {
     const owner = "agent=zatch:user=owner";
     const config = {
@@ -93,7 +122,7 @@ describe("provider backend", () => {
       ]);
       expect(raw.query).toHaveBeenCalledWith("openclaw-memories", expect.objectContaining({
         filter: { must: [{ key: "agent", match: { value: "zatch" } }] },
-        with_vector: false,
+        with_vector: true,
       }));
     });
 

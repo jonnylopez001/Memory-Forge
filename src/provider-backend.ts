@@ -5,6 +5,7 @@ import type { VectorOps } from "./vectors.js";
 import type { ProviderBackend } from "./provider.js";
 import { isRecallable, isSafeRecallText, rejectSecrets } from "./safety.js";
 import { canonicalizeNamespace, parseNamespace } from "./namespace.js";
+import { rankHybrid } from "./ranking.js";
 
 /** Reference prefix for hits read in place from an adapted legacy collection. */
 export const READONLY_REFERENCE_PREFIX = "ro:";
@@ -16,7 +17,7 @@ type Adapter = {
   excludeSourcePrefixes: readonly string[];
 };
 
-type Candidate = { id: string; text: string; score: number };
+type Candidate = { id: string; text: string; score: number; embedding?: readonly number[]; updatedAt?: string };
 
 /**
  * Read Forge-owned records, plus legacy collections that have a configured
@@ -60,12 +61,15 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
           score_threshold: minScore,
           filter: { must: [{ key: adapter.agentField, match: { value: agent } }] },
           with_payload: true,
-          with_vector: false,
+          // Vectors feed MMR diversification.
+          with_vector: true,
         });
         const out: Candidate[] = [];
         for (const point of response.points) {
           const text = admit(adapter, agent, point.payload as Record<string, unknown> | null | undefined);
-          if (text !== null) out.push({ id: `${READONLY_REFERENCE_PREFIX}${adapter.collection}:${String(point.id)}`, text, score: Number(point.score) });
+          if (text === null) continue;
+          const embedding = Array.isArray(point.vector) && point.vector.every((v) => typeof v === "number") ? point.vector as number[] : undefined;
+          out.push({ id: `${READONLY_REFERENCE_PREFIX}${adapter.collection}:${String(point.id)}`, text, score: Number(point.score), embedding });
         }
         return out;
       } catch {
@@ -90,27 +94,35 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
 
       const candidates: Candidate[] = [];
       for (const { record, score } of hits) {
-        if (record.namespace === namespace && isRecallable(record)) candidates.push({ id: record.id, text: record.text, score });
+        if (record.namespace === namespace && isRecallable(record)) {
+          candidates.push({ id: record.id, text: record.text, score, embedding: record.embedding, updatedAt: record.updatedAt });
+        }
       }
       const agent = adapters.length > 0 ? ownerAgentFor(namespace) : null;
       if (agent) {
         candidates.push(...await searchAdapted(agent, vector, candidateLimit, minScore));
         guard();
       }
-      // Stable: owned records keep their position on equal scores.
+      // Stable: on equal scores, owned records come first and are the ones kept.
       candidates.sort((a, b) => b.score - a.score);
 
       const ids = new Set<string>();
       const texts = new Set<string>();
-      const results: Array<{ id: string; text: string; score: number }> = [];
-      for (const { id, text, score } of candidates) {
+      const pool: Candidate[] = [];
+      for (const candidate of candidates) {
+        const { id, text, score } = candidate;
         if (!Number.isFinite(score) || score < minScore || ids.has(id) || texts.has(text)) continue;
         ids.add(id);
         texts.add(text);
-        results.push({ id, text: text.slice(0, config.retrieval.maxInjectedChars), score });
-        if (results.length === limit) break;
+        pool.push(candidate);
       }
-      return results;
+      // Hybrid order over the full pool (full text, before truncation). The
+      // returned score stays the dense cosine, so minScore keeps its meaning.
+      return rankHybrid(pool, query, config.retrieval).slice(0, limit).map((i) => ({
+        id: pool[i].id,
+        text: pool[i].text.slice(0, config.retrieval.maxInjectedChars),
+        score: pool[i].score,
+      }));
     },
     async get(namespace, id, guard) {
       guard();

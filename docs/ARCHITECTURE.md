@@ -133,10 +133,11 @@ a verified profile. It previews by default and imports only configured sources.
 
 ## Ranking pipeline (Phase 4)
 
-> **Not on the tool path (2026-12-22).** Since `1e59c1f`, `forge_memory_recall` calls the memory
-> provider (`src/provider-backend.ts`), which orders by raw cosine score. The pipeline below lives
-> in `executeRecall` (`src/recall.ts`), which no shipped code path calls. Restoring it on the
-> provider path is tracked separately.
+> **Where it runs.** `forge_memory_recall`, Active Memory and Gateway `memory.search` go through
+> the memory provider (`src/provider-backend.ts`). Between `1e59c1f` and 2026.12.22-alpha.3 that
+> path ordered by raw cosine only. It now applies the same `rankHybrid` (`src/ranking.ts`) as
+> `executeRecall`, over one pool of owned and adapted read-only candidates; see "Provider path"
+> below. `executeRecall` (`src/recall.ts`) is not called by any shipped code path.
 
 `executeRecall` orders results per bucket (owned / external-readonly) in
 four steps (`src/ranking.ts`):
@@ -160,6 +161,22 @@ four steps (`src/ranking.ts`):
 The owned-first merge policy is unchanged; truncation to
 `maxInjectedChars` happens after selection so the lexical scorer sees
 full text.
+
+### Provider path
+
+`createProviderBackend().search` gathers owned hits and adapted read-only hits (`readOnlyAdapters`)
+into one pool. It drops unrecallable, below-`minScore` and duplicate (ID or exact text) candidates,
+then orders the pool with `rankHybrid`: dense cosine + BM25 at `lexicalWeight`, opt-in recency
+decay, then MMR at `mmrLambda`. It returns the top `maxResults`. Each hit's `score` stays the raw
+cosine, so `minScore` keeps its meaning, and scores are no longer monotonic in rank order.
+Adapted points carry no `updatedAt`, so recency decay does not apply to them.
+
+**Tuning note (live eval, 2026-12-22).** Cosine scores from `qwen3-embedding:8b` cluster tightly
+(relevant and unrelated hits both land around 0.55–0.80). Because the lexical score is min-max
+normalized over the pool, a `lexicalWeight` of 0.3 can outweigh the dense signal on common query
+words. On a 10-question set, `lexicalWeight` 0.1–0.15 gave the best results (9/10 found in the top 5,
+8/10 at rank 1, minScore 0), 0.3 did worse (8/10, 7/10), and 0 gave 8/10, 5/10. This was tuned on
+one small set, so treat it as directional.
 
 ## Cross-conversation recall (`sessions` source)
 
@@ -222,14 +239,14 @@ This makes session recall weaker than `forge_memory_recall`'s memory search.
 It finds earlier conversations that used the same words, not ones that
 discussed the same idea.
 
-**Mixed sources share one score list.** When a caller asks the provider for
-both `memory` and `sessions`, hits from each source are pushed into one list,
-sorted by raw `score` and cut to `maxResults`. The two scales are not
-comparable:
+**Mixed sources share one result list.** When a caller asks the provider for
+both `memory` and `sessions`, each source keeps its own order (memory hits in
+hybrid-ranked order). The lists are merged by comparing the head `score` of each
+source and cut to `maxResults`. The two scales are not comparable:
 
 | Source | `score` |
 |---|---|
-| `memory` (provider path) | Raw Qdrant cosine similarity of the query embedding. The provider does not apply the BM25 fusion, recency decay or MMR that `forge_memory_recall` uses (see the ranking pipeline above). |
+| `memory` (provider path) | Raw Qdrant cosine similarity of the query embedding. Order within memory hits comes from the hybrid ranking, not from this score. |
 | `session` | Word-overlap fraction, 0–1, as described above. |
 
 The same `minScore` filters both. As a result, the interleaving between

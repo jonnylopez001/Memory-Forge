@@ -147,8 +147,24 @@ export function createProviderRuntime(
             }
           }
 
-          hits.sort((a, b) => b.score - a.score);
-          return { hits: hits.slice(0, limit) };
+          // Each source arrives in its own relevance order (memory hits are
+          // hybrid-ranked, so their scores are not monotonic). Merge by the
+          // head score of each source without reordering within a source.
+          const queues: (typeof hits)[] = [];
+          for (const hit of hits) {
+            const queue = queues.find((q) => q[0].source === hit.source);
+            if (queue) queue.push(hit); else queues.push([hit]);
+          }
+          const merged: typeof hits = [];
+          while (merged.length < limit) {
+            let best: (typeof hits) | undefined;
+            for (const queue of queues) {
+              if (queue.length > 0 && (!best || queue[0].score > best[0].score)) best = queue;
+            }
+            if (!best) break;
+            merged.push(best.shift()!);
+          }
+          return { hits: merged };
         },
         async get(request: { reference: { providerId: string; id: string; revision?: string; fragment?: string }; from?: number; lines?: number }) {
           current();

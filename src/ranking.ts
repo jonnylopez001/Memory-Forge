@@ -180,3 +180,52 @@ export function mmrSelect(
   }
   return selected;
 }
+
+/* ------------------------------ hybrid order ------------------------------ */
+
+export type RankItem = {
+  text: string;
+  /** Dense cosine score from the vector search. */
+  score: number;
+  embedding?: readonly number[];
+  updatedAt?: string;
+};
+
+export type RankSettings = {
+  lexicalWeight: number;
+  mmrLambda: number;
+  temporalHalfLifeDays?: number;
+};
+
+/**
+ * Order candidates: fuse the dense ranking with BM25 over the candidates'
+ * texts, apply opt-in recency decay, then diversify with MMR. Returns
+ * indices into `items`. When the lexical signal is flat and decay is off,
+ * MMR over distinct items keeps the dense order; stable sorts keep ties
+ * deterministic.
+ */
+export function rankHybrid(items: readonly RankItem[], query: string, settings: RankSettings): number[] {
+  if (items.length <= 1) return items.map((_, i) => i);
+
+  const denseRanked = items.map((_, i) => i).sort((a, b) => items[b].score - items[a].score);
+  const lexicalScores = bm25Scores(tokenize(query), items.map((item) => tokenize(item.text)));
+
+  // Fuse along the dense ranking so scores line up with candidate order.
+  const fused = fuseHybrid(
+    denseRanked.map((i) => items[i].score),
+    denseRanked.map((i) => lexicalScores[i]),
+    settings.lexicalWeight,
+  );
+  // Decay scales dense+lexical relevance; it never replaces it.
+  const decayed = fused.map((score, i) =>
+    score * temporalDecay(items[denseRanked[i]].updatedAt ?? "", settings.temporalHalfLifeDays));
+
+  const order = mmrSelect(
+    normalize01(decayed),
+    denseRanked.map((i) => items[i].embedding ?? []),
+    settings.mmrLambda,
+    items.length,
+  );
+  // MMR indices are positions in the dense-ranked alignment.
+  return order.map((i) => denseRanked[i]);
+}

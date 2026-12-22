@@ -144,4 +144,23 @@ describe("sessions source (cross-conversation recall)", () => {
     const result = await provider.search({ query: "deploy", sources: ["memory", "sessions"] });
     expect(result.hits.map((hit) => hit.source)).toEqual(["session", "memory", "memory"]);
   });
+
+  it("keeps the backend's ranked order within memory hits when merging sources", async () => {
+    // Hybrid ranking can put a lower-cosine record first; the merge must not re-sort it away.
+    const ranked = { ...backend(), search: vi.fn().mockResolvedValue([
+      { id: "keyword", text: "exact keyword match", score: 0.6 },
+      { id: "dense", text: "dense neighbour", score: 0.7 },
+      { id: "tail", text: "tail", score: 0.5 },
+    ]) };
+    const recall = { ...mockRecall(), search: vi.fn().mockResolvedValue([
+      { id: "session:prior:0:hash", score: 0.65, text: "session line" },
+      { id: "session:prior:1:hash", score: 0.4, text: "older session line" },
+    ]) };
+    const { provider } = await createProviderRuntime(ranked, { zatch: namespace }, undefined, recall)
+      .open({ agentId: "zatch", context: { authority: grantedAuthority(), assertCurrent() {} } });
+    const result = await provider.search({ query: "keyword", sources: ["memory", "sessions"], maxResults: 4 });
+    expect(result.hits.map((hit) => hit.reference.id)).toEqual(["session:prior:0:hash", "keyword", "dense", "tail"]);
+    const memoryOnly = await provider.search({ query: "keyword", sources: ["memory"] });
+    expect(memoryOnly.hits.map((hit) => hit.reference.id)).toEqual(["keyword", "dense", "tail"]);
+  });
 });
