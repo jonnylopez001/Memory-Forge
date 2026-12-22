@@ -121,10 +121,12 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
         const agent = ownerAgentFor(namespace);
         const rawPointId = split > 0 ? rest.slice(split + 1) : "";
         if (!adapter || !agent || !rawPointId) return null;
-        const pointId = /^\d+$/.test(rawPointId) ? Number(rawPointId) : rawPointId;
+        // Integer point IDs can exceed 2^53; the Qdrant client returns and accepts them as BigInt.
+        const pointId = /^\d+$/.test(rawPointId) ? BigInt(rawPointId) : rawPointId;
         let points;
         try {
-          points = await qdrant.raw.retrieve(adapter.collection, { ids: [pointId], with_payload: true, with_vector: false });
+          // The client's types say number, but it serializes BigInt IDs exactly (verified against live Qdrant).
+          points = await qdrant.raw.retrieve(adapter.collection, { ids: [pointId as unknown as number], with_payload: true, with_vector: false });
         } catch {
           return null;
         }

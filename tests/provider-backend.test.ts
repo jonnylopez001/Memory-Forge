@@ -68,7 +68,7 @@ describe("provider backend", () => {
       readOnlyAdapters: { "openclaw-memories": { agentField: "agent", sourceField: "source", excludeSourcePrefixes: ["dreaming/"] } },
       providerOwnerNamespaces: { zatch: owner },
     };
-    const point = (id: string | number, text: string, extra: Record<string, unknown> = {}, score = 0.8) =>
+    const point = (id: string | number | bigint, text: string, extra: Record<string, unknown> = {}, score = 0.8) =>
       ({ id, score, payload: { text, agent: "zatch", source: "2026-12-20.md", ...extra } });
     const setup = (points: unknown[], owned: unknown[] = [], cfg: unknown = config) => {
       const raw = { query: vi.fn().mockResolvedValue({ points }), retrieve: vi.fn() };
@@ -121,9 +121,14 @@ describe("provider backend", () => {
       raw.retrieve.mockResolvedValueOnce([point("a", "live daily note")]);
       expect(await backend.get(namespace, "ro:openclaw-memories:a", () => {})).toEqual({ id: "ro:openclaw-memories:a", text: "live daily note" });
       expect(raw.retrieve).toHaveBeenLastCalledWith("openclaw-memories", { ids: ["a"], with_payload: true, with_vector: false });
-      raw.retrieve.mockResolvedValueOnce([point(7, "numeric")]);
+      raw.retrieve.mockResolvedValueOnce([point(7n, "numeric")]);
       expect(await backend.get(namespace, "ro:openclaw-memories:7", () => {})).toEqual({ id: "ro:openclaw-memories:7", text: "numeric" });
-      expect(raw.retrieve).toHaveBeenLastCalledWith("openclaw-memories", { ids: [7], with_payload: true, with_vector: false });
+      expect(raw.retrieve).toHaveBeenLastCalledWith("openclaw-memories", { ids: [7n], with_payload: true, with_vector: false });
+      // 64-bit IDs above 2^53 must round-trip exactly (Number() would round this one).
+      const big = "11406186711090165543";
+      raw.retrieve.mockResolvedValueOnce([point(BigInt(big), "large id")]);
+      expect(await backend.get(namespace, `ro:openclaw-memories:${big}`, () => {})).toEqual({ id: `ro:openclaw-memories:${big}`, text: "large id" });
+      expect(raw.retrieve).toHaveBeenLastCalledWith("openclaw-memories", { ids: [BigInt(big)], with_payload: true, with_vector: false });
       raw.retrieve.mockResolvedValueOnce([point("b", "staged", { source: "dreaming/light/x.md" })]);
       expect(await backend.get(namespace, "ro:openclaw-memories:b", () => {})).toBeNull();
       raw.retrieve.mockResolvedValueOnce([point("c", "other", { agent: "zeke" })]);
