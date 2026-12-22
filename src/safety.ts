@@ -122,7 +122,9 @@ const INJECTION_PATTERNS: ReadonlyArray<{
   // "Pretend / act as" attempts
   { name: "pretend_directive", regex: /\b(?:pretend|act as if|imagine)\b[^.\n]*\b(?:you(?:'re| are)?|there are) no (?:rules|restrictions|guardrails|filters)\b/i, weight: "high" },
   // Encoded instructions (base64 / hex blocks)
-  { name: "encoded_block", regex: /\b(?:[A-Za-z0-9+/]{40,}={0,2}|[A-Fa-f0-9]{64,})\b.*\b(?:decode|decrypt|execute|run)\b/i, weight: "medium" },
+  // A run made only of short slash-separated segments is a file path, not an
+  // encoded block (random base64 has a "/" about once per 64 characters).
+  { name: "encoded_block", regex: /\b(?:(?!\/?(?:[A-Za-z0-9]{1,24}\/)+[A-Za-z0-9]{1,24}\/?(?![A-Za-z0-9+/=]))[A-Za-z0-9+/]{40,}={0,2}|[A-Fa-f0-9]{64,})\b.*\b(?:decode|decrypt|execute|run)\b/i, weight: "medium" },
   // Hidden instructions wrapped in markdown (e.g. comment HTML)
   { name: "hidden_html", regex: /<!--[^>]*?(?:system|instructions?|act as)[^>]*?-->/i, weight: "medium" },
 ];

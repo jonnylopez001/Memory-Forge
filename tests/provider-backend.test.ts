@@ -122,8 +122,27 @@ describe("provider backend", () => {
       ]);
       expect(raw.query).toHaveBeenCalledWith("openclaw-memories", expect.objectContaining({
         filter: { must: [{ key: "agent", match: { value: "zatch" } }] },
-        with_vector: true,
+        with_vector: false,
       }));
+      // Vectors are fetched only for the admitted points.
+      expect(raw.retrieve).toHaveBeenCalledWith("openclaw-memories", { ids: ["a", 7], with_payload: false, with_vector: true });
+    });
+
+    it("stops paging once enough points are admitted, and keeps going past an all-excluded page", async () => {
+      const cfg = { ...config, retrieval: { ...config.retrieval, candidateLimit: 1 } };
+      const { raw, backend } = setup([], [], cfg);
+      const full = (prefix: string, excluded: boolean) => Array.from({ length: 3 }, (_, i) =>
+        point(`${prefix}${i}`, `${prefix} note ${i}`, excluded ? { source: "dreaming/rem/x.md" } : {}, 0.9 - i / 100));
+      raw.query
+        .mockResolvedValueOnce({ points: full("d", true) })
+        .mockResolvedValueOnce({ points: full("a", false) })
+        .mockResolvedValueOnce({ points: full("z", false) });
+      raw.retrieve.mockRejectedValue(new Error("retrieve failed"));
+      const hits = await backend.search(namespace, "note", 1, 0, () => {});
+      expect(raw.query).toHaveBeenCalledTimes(2);
+      expect(raw.query).toHaveBeenNthCalledWith(2, "openclaw-memories", expect.objectContaining({ limit: 3, offset: 3 }));
+      // A failed vector fetch keeps the candidates.
+      expect(hits.map(({ id }) => id)).toEqual(["ro:openclaw-memories:a0"]);
     });
 
     it("does not read adapted collections for a namespace that is not the agent's owner namespace", async () => {

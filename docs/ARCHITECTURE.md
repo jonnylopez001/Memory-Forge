@@ -58,8 +58,10 @@ Access rules:
   owner namespace (`providerOwnerNamespaces`). Project and other sub-namespaces see none.
 - The Qdrant query filters on `agentField` = that agent. The payload is checked again on read.
 - Points whose `sourceField` starts with an `excludeSourcePrefixes` entry are dropped after the
-  query, which over-fetches 3× the candidate limit to compensate. A point missing the source
-  field is dropped when any prefix is configured.
+  query (Qdrant keyword indexes cannot match a prefix). Excluded points can fill most of the top
+  results, so the adapter pages through results without vectors (up to 5 pages) until 3× the
+  candidate limit is admitted. It then fetches vectors for only the admitted points, for MMR.
+  A point missing the source field is dropped when any prefix is configured.
 - Text passes the same secret and injection screening as owned records (`isSafeRecallText`).
 - Hits use the reference `ro:<collection>:<pointId>`, and `get` re-applies every rule above.
 - A failing legacy collection yields no adapted hits. It never fails owned recall.

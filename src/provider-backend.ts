@@ -51,27 +51,50 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
     return isSafeRecallText(text) ? text : null;
   };
 
+  /**
+   * Excluded sources (for example `dreaming/`) can only be dropped after the
+   * query, and they can fill most of the top results. Page through results
+   * without vectors until `want` points are admitted (bounded), then fetch
+   * vectors for the admitted points only, for MMR.
+   */
+  const ADAPTED_MAX_PAGES = 5;
   const searchAdapted = async (agent: string, vector: number[], candidateLimit: number, minScore: number): Promise<Candidate[]> => {
+    const want = Math.min(100, candidateLimit * 3);
     const perSource = await Promise.all(adapters.map(async (adapter) => {
       try {
-        // Over-fetch: excluded sources are dropped after the query.
-        const response = await qdrant.raw.query(adapter.collection, {
-          query: vector,
-          limit: Math.min(100, candidateLimit * 3),
-          score_threshold: minScore,
-          filter: { must: [{ key: adapter.agentField, match: { value: agent } }] },
-          with_payload: true,
-          // Vectors feed MMR diversification.
-          with_vector: true,
-        });
-        const out: Candidate[] = [];
-        for (const point of response.points) {
-          const text = admit(adapter, agent, point.payload as Record<string, unknown> | null | undefined);
-          if (text === null) continue;
-          const embedding = Array.isArray(point.vector) && point.vector.every((v) => typeof v === "number") ? point.vector as number[] : undefined;
-          out.push({ id: `${READONLY_REFERENCE_PREFIX}${adapter.collection}:${String(point.id)}`, text, score: Number(point.score), embedding });
+        const out: Array<Candidate & { pointId: string | number }> = [];
+        for (let page = 0; page < ADAPTED_MAX_PAGES && out.length < want; page++) {
+          const response = await qdrant.raw.query(adapter.collection, {
+            query: vector,
+            limit: want,
+            offset: page * want,
+            score_threshold: minScore,
+            filter: { must: [{ key: adapter.agentField, match: { value: agent } }] },
+            with_payload: true,
+            with_vector: false,
+          });
+          for (const point of response.points) {
+            const text = admit(adapter, agent, point.payload as Record<string, unknown> | null | undefined);
+            if (text === null) continue;
+            out.push({ id: `${READONLY_REFERENCE_PREFIX}${adapter.collection}:${String(point.id)}`, text, score: Number(point.score), pointId: point.id });
+            if (out.length >= want) break;
+          }
+          if (response.points.length < want) break;
         }
-        return out;
+        if (out.length > 0) {
+          try {
+            // Vectors feed MMR diversification; recall still works without them.
+            const withVectors = await qdrant.raw.retrieve(adapter.collection, { ids: out.map((c) => c.pointId), with_payload: false, with_vector: true });
+            const byId = new Map((withVectors ?? []).map((p) => [String(p.id), p.vector]));
+            for (const c of out) {
+              const v = byId.get(String(c.pointId));
+              if (Array.isArray(v) && v.every((x) => typeof x === "number")) c.embedding = v as number[];
+            }
+          } catch {
+            // Keep the candidates without vectors.
+          }
+        }
+        return out.map(({ pointId: _pointId, ...candidate }) => candidate);
       } catch {
         // A failing legacy collection must not break recall of owned records.
         return [];
