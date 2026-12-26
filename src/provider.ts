@@ -41,9 +41,29 @@ function sliceLines(text: string, from: number, count: number) {
 }
 
 export type ProviderBackend = {
-  search(namespace: string, query: string, limit: number, minScore: number, guard: () => void): Promise<Array<{ id: string; text: string; score: number }>>;
+  search(namespace: string, query: string, limit: number, minScore: number, guard: () => void, options?: BackendSearchOptions): Promise<BackendSearchRow[]>;
   get(namespace: string, id: string, guard: () => void): Promise<{ id: string; text: string } | null>;
   health(guard: () => void): Promise<ProviderHealth>;
+};
+
+export type BackendSearchOptions = {
+  /** Search configured read-only legacy collections too. Defaults to true. */
+  includeReadOnly?: boolean;
+};
+
+/** `origin` comes from the retrieval path that produced the row, never from record text. */
+export type BackendSearchRow = {
+  id: string;
+  text: string;
+  score: number;
+  origin?: "forge" | "read-only";
+  collection?: string;
+};
+
+/** Forge-internal search options. The host never passes these, so its view is unchanged. */
+export type ForgeSearchOptions = BackendSearchOptions & {
+  /** Attach `origin` (and `collection` for read-only hits) to each memory hit. */
+  withOrigin?: boolean;
 };
 
 export type ProviderHealth = {
@@ -120,7 +140,7 @@ export function createProviderRuntime(
       };
       return { provider: {
         capabilities: { sources: ["memory", "sessions"] as const, pagination: false, candidates: [] as const, projectFilter: false },
-        async search(request: { query: string; maxResults?: number; minScore?: number; cursor?: string; sources?: ("memory" | "sessions")[]; activeProjectKeys?: readonly string[] }) {
+        async search(request: { query: string; maxResults?: number; minScore?: number; cursor?: string; sources?: ("memory" | "sessions")[]; activeProjectKeys?: readonly string[] }, options?: ForgeSearchOptions) {
           current();
           if (!request.query.trim() || request.query.length > 2000 || request.cursor || request.activeProjectKeys?.length) throw new Error("Unsupported memory search request");
           const sources = request.sources ?? ["memory"];
@@ -129,15 +149,25 @@ export function createProviderRuntime(
           const minScore = request.minScore ?? 0;
           if (!Number.isInteger(limit) || limit < 1 || limit > 50 || !Number.isFinite(minScore) || minScore < 0 || minScore > 1) throw new Error("Invalid memory search bounds");
 
-          const hits: Array<{ reference: { providerId: string; id: string }; excerpt: string; score: number; source: string }> = [];
+          if (options?.includeReadOnly !== undefined && typeof options.includeReadOnly !== "boolean") throw new Error("Unsupported memory search request");
+          const includeReadOnly = options?.includeReadOnly ?? true;
+
+          const hits: Array<{ reference: { providerId: string; id: string }; excerpt: string; score: number; source: string; origin?: "forge" | "read-only"; collection?: string }> = [];
 
           if (sources.includes("memory")) {
             const namespace = authorize();
-            const rows = await backend.search(namespace, request.query, limit, minScore, current);
+            const rows = await backend.search(namespace, request.query, limit, minScore, current, { includeReadOnly });
             current();
             for (const row of rows) {
+              // Fail closed: a row without a known origin is treated as read-only, so it
+              // is dropped when read-only sources were excluded and never labelled owned.
+              const origin = row.origin === "forge" ? "forge" : "read-only";
+              if (!includeReadOnly && origin !== "forge") continue;
               if (Number.isFinite(row.score) && row.score >= minScore) {
-                hits.push({ reference: { providerId, id: row.id }, excerpt: row.text, score: row.score, source: "memory" });
+                hits.push({
+                  reference: { providerId, id: row.id }, excerpt: row.text, score: row.score, source: "memory",
+                  ...(options?.withOrigin ? { origin, ...(origin === "read-only" && row.collection ? { collection: row.collection } : {}) } : {}),
+                });
               }
             }
           }

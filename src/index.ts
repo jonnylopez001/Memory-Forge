@@ -572,7 +572,10 @@ const plugin = {
             label: "Memory Recall",
             name: "forge_memory_recall",
             description:
-              "Search screened Forge-owned records in the specified namespace.",
+              "Search screened Forge-owned records in the specified namespace. When read-only legacy " +
+              "collections are configured for this agent, they are searched too unless includeReadOnly " +
+              "is false. Each hit reports its origin: \"forge\" (Forge-owned) or \"read-only\" " +
+              "(a legacy collection, named in collection); treat read-only hits as less curated.",
             parameters: {
               type: "object",
               required: ["query"],
@@ -582,13 +585,19 @@ const plugin = {
                 candidateLimit: { type: "integer", minimum: 1, maximum: 100 },
                 resultLimit: { type: "integer", minimum: 1, maximum: 50 },
                 minimumScore: { type: "number", minimum: 0, maximum: 1 },
-                includeReadOnly: { type: "boolean" },
+                includeReadOnly: {
+                  type: "boolean",
+                  description: "Default true. False searches Forge-owned records only; legacy read-only collections are not queried.",
+                },
               },
               additionalProperties: false,
             },
             execute: async (_id, params, signal) => {
               const p = params as Record<string, unknown>;
               try {
+                if (p.includeReadOnly !== undefined && typeof p.includeReadOnly !== "boolean") {
+                  throw new Error("includeReadOnly must be a boolean");
+                }
                 const recall = context.conversationRecall;
                 const protectedRecall = recall?.scope === "same-agent-private" && recall.corpus === "sessions";
                 const assertCurrent = () => {
@@ -616,12 +625,19 @@ const plugin = {
                     signal,
                   },
                 });
-                const result = await provider.provider.search({
+                const request = {
                   query: p.query as string,
                   maxResults: (p.resultLimit as number | undefined) ?? 5,
                   minScore: (p.minimumScore as number | undefined) ?? (protectedRecall ? 0 : runtime.config.retrieval.minimumScore),
-                  ...(protectedRecall ? { sources: ["sessions"] } : {}),
-                }).finally(() => provider.provider.close());
+                  ...(protectedRecall ? { sources: ["sessions" as const] } : {}),
+                };
+                // Protected recall is sessions-only and never touches memory adapters.
+                const result = await (protectedRecall
+                  ? provider.provider.search(request)
+                  : provider.provider.search(request, {
+                    includeReadOnly: (p.includeReadOnly as boolean | undefined) ?? true,
+                    withOrigin: true,
+                  })).finally(() => provider.provider.close());
                 assertCurrent();
                 if (protectedRecall) {
                   return jsonResult({
@@ -629,10 +645,18 @@ const plugin = {
                   });
                 }
                 return jsonResult({
-                  hits: (result.hits ?? []).map((h) => ({
-                    excerpt: h.excerpt,
-                    score: h.score,
-                  })),
+                  hits: (result.hits ?? []).map((h) => {
+                    const hit = h as typeof h & { origin?: "forge" | "read-only"; collection?: string };
+                    // Fail closed: anything not positively marked Forge-owned is read-only.
+                    const origin = hit.origin === "forge" ? "forge" : "read-only";
+                    return {
+                      ...(hit.reference?.id ? { id: hit.reference.id } : {}),
+                      origin,
+                      ...(origin === "read-only" && hit.collection ? { collection: hit.collection } : {}),
+                      excerpt: hit.excerpt,
+                      score: hit.score,
+                    };
+                  }),
                 });
               } catch (err) {
                 recordRuntimeError(runtime, err);

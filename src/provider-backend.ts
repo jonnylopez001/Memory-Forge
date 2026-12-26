@@ -17,7 +17,7 @@ type Adapter = {
   excludeSourcePrefixes: readonly string[];
 };
 
-type Candidate = { id: string; text: string; score: number; embedding?: readonly number[]; updatedAt?: string };
+type Candidate = { id: string; text: string; score: number; embedding?: readonly number[]; updatedAt?: string; origin: "forge" | "read-only"; collection?: string };
 
 /**
  * Read Forge-owned records, plus legacy collections that have a configured
@@ -76,7 +76,7 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
           for (const point of response.points) {
             const text = admit(adapter, agent, point.payload as Record<string, unknown> | null | undefined);
             if (text === null) continue;
-            out.push({ id: `${READONLY_REFERENCE_PREFIX}${adapter.collection}:${String(point.id)}`, text, score: Number(point.score), pointId: point.id });
+            out.push({ id: `${READONLY_REFERENCE_PREFIX}${adapter.collection}:${String(point.id)}`, text, score: Number(point.score), pointId: point.id, origin: "read-only", collection: adapter.collection });
             if (out.length >= want) break;
           }
           if (response.points.length < want) break;
@@ -104,7 +104,8 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
   };
 
   return {
-    async search(namespace, query, limit, minScore, guard) {
+    async search(namespace, query, limit, minScore, guard, options) {
+      const includeReadOnly = options?.includeReadOnly ?? true;
       rejectSecrets(query);
       guard();
       const embedded = await embedding.embed({ input: query });
@@ -118,10 +119,11 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
       const candidates: Candidate[] = [];
       for (const { record, score } of hits) {
         if (record.namespace === namespace && isRecallable(record)) {
-          candidates.push({ id: record.id, text: record.text, score, embedding: record.embedding, updatedAt: record.updatedAt });
+          candidates.push({ id: record.id, text: record.text, score, embedding: record.embedding, updatedAt: record.updatedAt, origin: "forge" });
         }
       }
-      const agent = adapters.length > 0 ? ownerAgentFor(namespace) : null;
+      // Read-only legacy collections are skipped entirely (no query) when excluded.
+      const agent = includeReadOnly && adapters.length > 0 ? ownerAgentFor(namespace) : null;
       if (agent) {
         candidates.push(...await searchAdapted(agent, vector, candidateLimit, minScore));
         guard();
@@ -145,6 +147,8 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
         id: pool[i].id,
         text: pool[i].text.slice(0, config.retrieval.maxInjectedChars),
         score: pool[i].score,
+        origin: pool[i].origin,
+        ...(pool[i].collection ? { collection: pool[i].collection } : {}),
       }));
     },
     async get(namespace, id, guard) {

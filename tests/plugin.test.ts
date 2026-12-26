@@ -154,8 +154,35 @@ describe("host tool authorization boundary", () => {
 
     await recall.execute("id", { query: "fixture" });
     await recall.execute("id", { query: "fixture", minimumScore: 0 });
-    expect(fixtures.search).toHaveBeenNthCalledWith(1, expect.objectContaining({ minScore: 0.65 }));
-    expect(fixtures.search).toHaveBeenNthCalledWith(2, expect.objectContaining({ minScore: 0 }));
+    expect(fixtures.search).toHaveBeenNthCalledWith(1, expect.objectContaining({ minScore: 0.65 }), expect.anything());
+    expect(fixtures.search).toHaveBeenNthCalledWith(2, expect.objectContaining({ minScore: 0 }), expect.anything());
+  });
+
+  it("forwards includeReadOnly and reports each hit's origin", async () => {
+    fixtures.search.mockReset().mockResolvedValue({ hits: [
+      { reference: { providerId: "memory-qdrant-forge", id: "owned-1" }, excerpt: "owned", score: 0.9, origin: "forge" },
+      { reference: { providerId: "memory-qdrant-forge", id: "ro:openclaw-memories:7" }, excerpt: "legacy", score: 0.8, origin: "read-only", collection: "openclaw-memories" },
+      { reference: { providerId: "memory-qdrant-forge", id: "unmarked" }, excerpt: "unmarked", score: 0.7 },
+    ] });
+    fixtures.close.mockReset().mockResolvedValue(undefined);
+    const recall = setup().tools.get("forge_memory_recall")(context());
+
+    const result = await recall.execute("id", { query: "fixture" });
+    expect(fixtures.search).toHaveBeenLastCalledWith(expect.objectContaining({ query: "fixture" }), { includeReadOnly: true, withOrigin: true });
+    expect(JSON.parse(result.content[0].text).hits).toEqual([
+      { id: "owned-1", origin: "forge", excerpt: "owned", score: 0.9 },
+      { id: "ro:openclaw-memories:7", origin: "read-only", collection: "openclaw-memories", excerpt: "legacy", score: 0.8 },
+      // Fail closed: a hit not positively marked Forge-owned is labelled read-only.
+      { id: "unmarked", origin: "read-only", excerpt: "unmarked", score: 0.7 },
+    ]);
+
+    await recall.execute("id", { query: "fixture", includeReadOnly: false });
+    expect(fixtures.search).toHaveBeenLastCalledWith(expect.objectContaining({ query: "fixture" }), { includeReadOnly: false, withOrigin: true });
+
+    fixtures.search.mockClear();
+    const bad = await recall.execute("id", { query: "fixture", includeReadOnly: "no" });
+    expect(bad.isError).toBe(true);
+    expect(fixtures.search).not.toHaveBeenCalled();
   });
 
   it("stores only for a mapped owner and derives provenance from the trusted session", async () => {

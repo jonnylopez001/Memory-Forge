@@ -14,7 +14,7 @@ describe("provider backend", () => {
     const vectors = { searchByVector: vi.fn().mockResolvedValue(rows.map(record => ({ record, score: 0.9 }))), getById: vi.fn() };
     const embedding = { embed: vi.fn().mockResolvedValue({ vectors: [[1, 0]] }) };
     const backend = createProviderBackend(TEST_CONFIG, embedding as never, vectors as never, {} as never);
-    expect(await backend.search(namespace, "query", 10, 0, () => {})).toEqual([{ id: "id", text: "safe", score: 0.9 }]);
+    expect(await backend.search(namespace, "query", 10, 0, () => {})).toEqual([{ id: "id", text: "safe", score: 0.9, origin: "forge" }]);
     for (const unsafe of rows.slice(1)) {
       vectors.getById.mockResolvedValueOnce(unsafe);
       expect(await backend.get(namespace, "id", () => {})).toBeNull();
@@ -40,9 +40,9 @@ describe("provider backend", () => {
     };
     const backend = createProviderBackend(config, embedding as never, vectors as never, {} as never);
     expect(await backend.search(namespace, "query", 3, 0.65, () => {})).toEqual([
-      { id: "first", text: "shared excerpt", score: 0.95 },
-      { id: "second", text: "shared excerpt", score: 0.8 },
-      { id: "third", text: "unique detail", score: 0.75 },
+      { id: "first", text: "shared excerpt", score: 0.95, origin: "forge" },
+      { id: "second", text: "shared excerpt", score: 0.8, origin: "forge" },
+      { id: "third", text: "unique detail", score: 0.75, origin: "forge" },
     ]);
     expect(vectors.searchByVector).toHaveBeenCalledWith(namespace, [1, 0], {
       limit: 20, minimumScore: 0.65,
@@ -74,8 +74,8 @@ describe("provider backend", () => {
         { record: record("camofox crash telemetry is off", { id: "keyword", embedding: [0, 1] }), score: 0.7 },
       ], "camofox telemetry", { lexicalWeight: 0.3, mmrLambda: 1 });
       expect(hits).toEqual([
-        { id: "keyword", text: "camofox crash telemetry is off", score: 0.7 },
-        { id: "dense", text: "general notes about browsers", score: 0.72 },
+        { id: "keyword", text: "camofox crash telemetry is off", score: 0.7, origin: "forge" },
+        { id: "dense", text: "general notes about browsers", score: 0.72, origin: "forge" },
       ]);
     });
 
@@ -116,9 +116,9 @@ describe("provider backend", () => {
         point(7, "numeric point id", {}, 0.7),
       ], [{ record: record("owned record", { id: "owned" }), score: 0.8 }]);
       expect(await backend.search(namespace, "query", 10, 0, () => {})).toEqual([
-        { id: "ro:openclaw-memories:a", text: "live daily note", score: 0.9 },
-        { id: "owned", text: "owned record", score: 0.8 },
-        { id: "ro:openclaw-memories:7", text: "numeric point id", score: 0.7 },
+        { id: "ro:openclaw-memories:a", text: "live daily note", score: 0.9, origin: "read-only", collection: "openclaw-memories" },
+        { id: "owned", text: "owned record", score: 0.8, origin: "forge" },
+        { id: "ro:openclaw-memories:7", text: "numeric point id", score: 0.7, origin: "read-only", collection: "openclaw-memories" },
       ]);
       expect(raw.query).toHaveBeenCalledWith("openclaw-memories", expect.objectContaining({
         filter: { must: [{ key: "agent", match: { value: "zatch" } }] },
@@ -158,10 +158,22 @@ describe("provider backend", () => {
       expect(raw.query).not.toHaveBeenCalled();
     });
 
+    it("does not query read-only collections when includeReadOnly is false, even if they would outrank owned records", async () => {
+      const { raw, backend } = setup([point("a", "legacy note that outranks", {}, 0.99)], [{ record: record("owned record", { id: "owned" }), score: 0.6 }]);
+      expect(await backend.search(namespace, "query", 5, 0, () => {}, { includeReadOnly: false })).toEqual([
+        { id: "owned", text: "owned record", score: 0.6, origin: "forge" },
+      ]);
+      expect(raw.query).not.toHaveBeenCalled();
+      expect(raw.retrieve).not.toHaveBeenCalled();
+      // Default (omitted) keeps the documented behaviour: adapted sources are included.
+      const hits = await backend.search(namespace, "query", 5, 0, () => {});
+      expect(hits.map(({ id, origin }) => [id, origin])).toEqual([["ro:openclaw-memories:a", "read-only"], ["owned", "forge"]]);
+    });
+
     it("keeps owned results when the legacy collection fails", async () => {
       const { raw, backend } = setup([], [{ record: record("owned record", { id: "owned" }), score: 0.8 }]);
       raw.query.mockRejectedValueOnce(new Error("collection missing"));
-      expect(await backend.search(namespace, "query", 5, 0, () => {})).toEqual([{ id: "owned", text: "owned record", score: 0.8 }]);
+      expect(await backend.search(namespace, "query", 5, 0, () => {})).toEqual([{ id: "owned", text: "owned record", score: 0.8, origin: "forge" }]);
     });
 
     it("resolves adapted references only for admitted points and the owner namespace", async () => {

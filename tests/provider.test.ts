@@ -13,7 +13,7 @@ describe("provider runtime", () => {
     const { provider } = await createProviderRuntime(service, { zatch: namespace }).open({ agentId: "zatch", context: { authority: owner, assertCurrent() {} } });
     const result = await provider.search({ query: "hello", minScore: 0.5 });
     expect(result.hits).toHaveLength(1);
-    expect(service.search).toHaveBeenCalledWith(namespace, "hello", 5, 0.5, expect.any(Function));
+    expect(service.search).toHaveBeenCalledWith(namespace, "hello", 5, 0.5, expect.any(Function), { includeReadOnly: true });
     expect(await provider.get({ reference: result.hits[0].reference, from: 2, lines: 1 })).toMatchObject({ status: "ok", text: "two", nextFrom: 3 });
     expect(await provider.get({ reference: { providerId: "other", id: "a" } })).toEqual({ status: "not_found" });
     await provider.close();
@@ -68,7 +68,7 @@ describe("provider runtime", () => {
     // string, or the read filter matches nothing.
     const { provider } = await createProviderRuntime(service, { zatch: "agent=zatch:user=owner" }, config).open({ agentId: "zatch", context: { authority: owner, assertCurrent() {} } });
     await provider.search({ query: "hello" });
-    expect(service.search).toHaveBeenCalledWith(namespace, "hello", 5, 0, expect.any(Function));
+    expect(service.search).toHaveBeenCalledWith(namespace, "hello", 5, 0, expect.any(Function), { includeReadOnly: true });
   });
 
   it("drops an operator namespace that cannot be canonicalized", async () => {
@@ -164,5 +164,52 @@ describe("sessions source (cross-conversation recall)", () => {
     expect(result.hits.map((hit) => hit.reference.id)).toEqual(["session:prior:0:hash", "keyword", "dense", "tail"]);
     const memoryOnly = await provider.search({ query: "keyword", sources: ["memory"] });
     expect(memoryOnly.hits.map((hit) => hit.reference.id)).toEqual(["keyword", "dense", "tail"]);
+  });
+
+  describe("read-only source selection and provenance", () => {
+    const rows = [
+      { id: "owned", text: "owned", score: 0.9, origin: "forge" as const },
+      { id: "ro:openclaw-memories:7", text: "legacy", score: 0.8, origin: "read-only" as const, collection: "openclaw-memories" },
+      { id: "unmarked", text: "unmarked", score: 0.7 },
+    ];
+    const open = async (service: ReturnType<typeof backend>) => (await createProviderRuntime(service, { zatch: namespace })
+      .open({ agentId: "zatch", context: { authority: { kind: "operator", scopes: ["operator.read"] }, assertCurrent() {} } })).provider;
+
+    it("keeps the host-visible hit shape unchanged when no Forge options are passed", async () => {
+      const service = backend();
+      service.search.mockResolvedValueOnce(rows);
+      const result = await (await open(service)).search({ query: "q", maxResults: 10 });
+      expect(service.search).toHaveBeenCalledWith(namespace, "q", 10, 0, expect.any(Function), { includeReadOnly: true });
+      for (const hit of result.hits) {
+        expect(hit).not.toHaveProperty("origin");
+        expect(hit).not.toHaveProperty("collection");
+      }
+      expect(result.hits).toHaveLength(3);
+    });
+
+    it("forwards includeReadOnly=false and drops anything not positively Forge-owned", async () => {
+      const service = backend();
+      service.search.mockResolvedValueOnce(rows);
+      const result = await (await open(service)).search({ query: "q", maxResults: 10 }, { includeReadOnly: false, withOrigin: true });
+      expect(service.search).toHaveBeenCalledWith(namespace, "q", 10, 0, expect.any(Function), { includeReadOnly: false });
+      expect(result.hits).toEqual([{ reference: { providerId: "memory-qdrant-forge", id: "owned" }, excerpt: "owned", score: 0.9, source: "memory", origin: "forge" }]);
+    });
+
+    it("attaches origin and collection when asked", async () => {
+      const service = backend();
+      service.search.mockResolvedValueOnce(rows);
+      const result = await (await open(service)).search({ query: "q", maxResults: 10 }, { withOrigin: true });
+      expect(result.hits.map((h) => [h.reference.id, (h as { origin?: string }).origin, (h as { collection?: string }).collection])).toEqual([
+        ["owned", "forge", undefined],
+        ["ro:openclaw-memories:7", "read-only", "openclaw-memories"],
+        ["unmarked", "read-only", undefined],
+      ]);
+    });
+
+    it("rejects a non-boolean includeReadOnly before reading", async () => {
+      const service = backend();
+      await expect((await open(service)).search({ query: "q" }, { includeReadOnly: "no" as never })).rejects.toThrow("Unsupported");
+      expect(service.search).not.toHaveBeenCalled();
+    });
   });
 });
