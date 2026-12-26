@@ -43,7 +43,13 @@ function sliceLines(text: string, from: number, count: number) {
 export type ProviderBackend = {
   search(namespace: string, query: string, limit: number, minScore: number, guard: () => void): Promise<Array<{ id: string; text: string; score: number }>>;
   get(namespace: string, id: string, guard: () => void): Promise<{ id: string; text: string } | null>;
-  health(guard: () => void): Promise<"ready" | "degraded" | "unavailable">;
+  health(guard: () => void): Promise<ProviderHealth>;
+};
+
+export type ProviderHealth = {
+  status: "ready" | "degraded" | "unavailable";
+  /** Operator-facing summary; must not contain raw errors, URLs, or cross-agent data. */
+  message?: string;
 };
 
 const providerId = "memory-qdrant-forge";
@@ -190,9 +196,9 @@ export function createProviderRuntime(
         },
         async health() {
           current();
-          const status = await backend.health(current);
+          const { status, message } = await backend.health(current);
           current();
-          return { status };
+          return message ? { status, message } : { status };
         },
         async close() { closed = true; },
       } };

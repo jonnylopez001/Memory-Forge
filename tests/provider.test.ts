@@ -4,7 +4,7 @@ import { PluginConfigSchema } from "../src/config.js";
 
 const namespace = "agent=zatch:user=owner:environment=lab";
 const owner = { kind: "session" as const, sandboxed: false, audience: { kind: "owner-private" as const, agentId: "zatch" } };
-const backend = () => ({ search: vi.fn().mockResolvedValue([{ id: "a", text: "one\ntwo\nthree", score: 0.8 }, { id: "b", text: "low", score: 0.1 }]), get: vi.fn().mockResolvedValue({ id: "a", text: "one\ntwo\nthree" }), health: vi.fn().mockResolvedValue("ready" as const) });
+const backend = () => ({ search: vi.fn().mockResolvedValue([{ id: "a", text: "one\ntwo\nthree", score: 0.8 }, { id: "b", text: "low", score: 0.1 }]), get: vi.fn().mockResolvedValue({ id: "a", text: "one\ntwo\nthree" }), health: vi.fn().mockResolvedValue({ status: "ready" as const }) });
 const config = PluginConfigSchema.parse({ qdrant: { url: "https://qdrant.example" }, embedding: { provider: "ollama", baseUrl: "http://ollama.example", model: "qwen3-embedding:8b", dimensions: 4096 }, scoping: { requireNamespace: true, defaultEnvironment: "lab" } });
 
 describe("provider runtime", () => {
@@ -25,6 +25,8 @@ describe("provider runtime", () => {
     const runtime = createProviderRuntime(service, { zatch: namespace });
     const denied = await runtime.open({ agentId: "zatch", context: { authority: { kind: "host", operation: "status" }, assertCurrent() {} } });
     expect(await denied.provider.health()).toEqual({ status: "ready" });
+    service.health.mockResolvedValueOnce({ status: "ready", message: "Qdrant ok" });
+    expect(await denied.provider.health()).toEqual({ status: "ready", message: "Qdrant ok" });
     await expect(denied.provider.search({ query: "secret" })).rejects.toThrow("denied");
     let revoked = false;
     service.search.mockImplementationOnce(async () => { revoked = true; return [{ id: "a", text: "secret", score: 1 }]; });

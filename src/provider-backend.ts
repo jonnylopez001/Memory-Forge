@@ -175,22 +175,44 @@ export function createProviderBackend(config: PluginConfig, embedding: Embedding
       return record && record.id === id && record.namespace === namespace && isRecallable(record)
         ? { id: record.id, text: record.text } : null;
     },
+    // The message is visible to any caller that can open the provider, so it
+    // names only operator-configured identifiers and probe outcomes: no raw
+    // error text (may carry URLs or hosts) and no point counts (span agents).
     async health(guard) {
       guard();
       const qdrantHealth = await probeQdrant(qdrant);
       guard();
-      if (!qdrantHealth.ok) return "unavailable";
+      if (!qdrantHealth.ok) return { status: "unavailable", message: "Qdrant unreachable" };
+      const qdrantPart = `Qdrant${qdrantHealth.version ? ` ${qdrantHealth.version}` : ""} ok (${qdrantHealth.latencyMs}ms)`;
+      const target = qdrant.targetCollection;
       let collection;
       try {
         collection = await getCollectionSummary(qdrant);
       } catch {
         guard();
-        return "unavailable";
+        return { status: "unavailable", message: `${qdrantPart}; collection ${target} unreadable` };
       }
       guard();
       const embeddingHealth = await embedding.ping();
       guard();
-      return embeddingHealth.ok && collection !== null && collection.vectorSize === config.embedding.dimensions && collection.distance.toLowerCase() === "cosine" ? "ready" : "unavailable";
+      const model = config.embedding.model;
+      const embeddingPart = embeddingHealth.ok
+        ? `embeddings ${model} ok (${embeddingHealth.latencyMs}ms)`
+        : `embeddings ${model} unreachable`;
+      let collectionPart: string;
+      let collectionOk = false;
+      if (collection === null) {
+        collectionPart = `collection ${target} missing`;
+      } else if (collection.vectorSize !== config.embedding.dimensions) {
+        collectionPart = `collection ${collection.name} is ${collection.vectorSize}-d, config expects ${config.embedding.dimensions}-d`;
+      } else if (collection.distance.toLowerCase() !== "cosine") {
+        collectionPart = `collection ${collection.name} uses ${collection.distance} distance, expected Cosine`;
+      } else {
+        collectionPart = `collection ${collection.name} ${collection.vectorSize}-d cosine`;
+        collectionOk = true;
+      }
+      const status = embeddingHealth.ok && collectionOk ? "ready" : "unavailable";
+      return { status, message: `${qdrantPart}; ${collectionPart}; ${embeddingPart}` };
     },
   };
 }

@@ -190,14 +190,34 @@ describe("provider backend", () => {
   });
 
   it("does not report ready for a missing or dimension-incompatible collection", async () => {
-    probes.qdrant.mockResolvedValue({ ok: true });
-    const embedding = { ping: vi.fn().mockResolvedValue({ ok: true }) };
-    const backend = createProviderBackend(TEST_CONFIG, embedding as never, {} as never, {} as never);
-    probes.collection.mockRejectedValueOnce(new Error("missing"));
-    expect(await backend.health(() => {})).toBe("unavailable");
-    probes.collection.mockResolvedValueOnce({ vectorSize: 7, distance: "Cosine" });
-    expect(await backend.health(() => {})).toBe("unavailable");
-    probes.collection.mockResolvedValueOnce({ vectorSize: TEST_CONFIG.embedding.dimensions, distance: "Cosine" });
-    expect(await backend.health(() => {})).toBe("ready");
+    probes.qdrant.mockResolvedValue({ ok: true, version: "1.15.0", latencyMs: 3 });
+    const embedding = { ping: vi.fn().mockResolvedValue({ ok: true, latencyMs: 9 }) };
+    const handle = { targetCollection: "forge-memories" };
+    const backend = createProviderBackend(TEST_CONFIG, embedding as never, {} as never, handle as never);
+    const dims = TEST_CONFIG.embedding.dimensions;
+    const model = TEST_CONFIG.embedding.model;
+    probes.collection.mockRejectedValueOnce(new Error("http://qdrant.internal:6333 refused"));
+    expect(await backend.health(() => {})).toEqual({ status: "unavailable", message: "Qdrant 1.15.0 ok (3ms); collection forge-memories unreadable" });
+    probes.collection.mockResolvedValueOnce(null);
+    expect(await backend.health(() => {})).toEqual({ status: "unavailable", message: `Qdrant 1.15.0 ok (3ms); collection forge-memories missing; embeddings ${model} ok (9ms)` });
+    probes.collection.mockResolvedValueOnce({ name: "forge-memories", vectorSize: 7, distance: "Cosine" });
+    expect(await backend.health(() => {})).toEqual({ status: "unavailable", message: `Qdrant 1.15.0 ok (3ms); collection forge-memories is 7-d, config expects ${dims}-d; embeddings ${model} ok (9ms)` });
+    probes.collection.mockResolvedValueOnce({ name: "forge-memories", vectorSize: dims, distance: "Dot" });
+    expect((await backend.health(() => {})).status).toBe("unavailable");
+    probes.collection.mockResolvedValueOnce({ name: "forge-memories", vectorSize: dims, distance: "Cosine" });
+    expect(await backend.health(() => {})).toEqual({ status: "ready", message: `Qdrant 1.15.0 ok (3ms); collection forge-memories ${dims}-d cosine; embeddings ${model} ok (9ms)` });
+  });
+
+  it("reports unreachable dependencies without leaking raw errors", async () => {
+    const embedding = { ping: vi.fn().mockResolvedValue({ ok: false, latencyMs: 5, error: "connect ECONNREFUSED http://ollama.internal:11434" }) };
+    const backend = createProviderBackend(TEST_CONFIG, embedding as never, {} as never, { targetCollection: "forge-memories" } as never);
+    probes.qdrant.mockResolvedValueOnce({ ok: false, latencyMs: 2, error: "fetch failed http://qdrant.internal:6333" });
+    expect(await backend.health(() => {})).toEqual({ status: "unavailable", message: "Qdrant unreachable" });
+    probes.qdrant.mockResolvedValueOnce({ ok: true, latencyMs: 2 });
+    probes.collection.mockResolvedValueOnce({ name: "forge-memories", vectorSize: TEST_CONFIG.embedding.dimensions, distance: "Cosine" });
+    const health = await backend.health(() => {});
+    expect(health.status).toBe("unavailable");
+    expect(health.message).toContain(`embeddings ${TEST_CONFIG.embedding.model} unreachable`);
+    expect(health.message).not.toMatch(/http|ECONNREFUSED|internal/);
   });
 });
