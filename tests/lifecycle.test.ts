@@ -9,7 +9,7 @@ import {
 describe("createCaptureGate", () => {
   const base = { minChars: 10, maxChars: 100, maxPerHour: 3 };
   const clean =
-    "Jonny prefers brief Discord replies and decisive summaries over long writeups";
+    "The owner prefers brief Discord replies and decisive summaries over long writeups";
 
   it("accepts clean in-bounds text", () => {
     const gate = createCaptureGate(base);
@@ -71,7 +71,7 @@ function hit(overrides: Partial<RecallContextHit> = {}): RecallContextHit {
     source: "owned",
     collection: "openclaw_memory_forge_v1",
     score: 0.8765,
-    record: { id: "r1", text: "Jonny runs NerveHub on the JDLLX cluster" },
+    record: { id: "r1", text: "The owner runs NerveHub on the JDLLX cluster" },
     ...overrides,
   };
 }

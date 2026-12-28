@@ -49,16 +49,16 @@ the other tools perform.
 ### Measured proof
 
 Called from the **zeke** agent session, `forge_memory_list` with
-`namespace: "agent=zatch:user=jonathan"` returned **886 records belonging to a
+`namespace: "agent=zatch:user=owner"` returned **886 records belonging to a
 different agent**, including full record text and embeddings:
 
 ```json
-{ "ok": true, "namespace": "agent=zatch:user=jonathan:environment=lab",
+{ "ok": true, "namespace": "agent=zatch:user=owner:environment=lab",
   "total": 886, "items": [ … ] }
 ```
 
-The same call with `namespace: "agent=zeke:user=jonathan"` returned Zeke's own
-1140 records. `forge_memory_update` against `agent=zatch:user=jonathan` was also
+The same call with `namespace: "agent=zeke:user=owner"` returned Zeke's own
+1140 records. `forge_memory_update` against `agent=zatch:user=owner` was also
 accepted (it failed only because the record ID did not exist, not because of the
 namespace).
 
@@ -98,8 +98,8 @@ have `assertNamespaceAllowed` at all (`grep -c` → 0 in the installed
 four guarded tools compare `p.namespace !== ownerNs` as a **raw string**
 comparison against the configured owner namespace — which is why the first store
 attempt failed with `Memory access denied` when the namespace was passed as
-`agent=zeke:user=jonathan:environment=lab` (canonical) rather than the
-configured `agent=zeke:user=jonathan`. The source tree's `assertNamespaceAllowed`
+`agent=zeke:user=owner:environment=lab` (canonical) rather than the
+configured `agent=zeke:user=owner`. The source tree's `assertNamespaceAllowed`
 canonicalizes first, so that same call would be accepted. That mismatch between
 the documented namespace form and the accepted one is a second, smaller
 usability bug.
@@ -192,14 +192,14 @@ does. If a caller genuinely needs the vector, add an explicit opt-in
 ## 5. Issue 4 — `forge_memory_store` rejects the namespace its own schema advertises
 
 The `forge_memory_store` parameter description offers
-`e.g. agent=main:user=jonathan:project=nervehub-v3` as the namespace form. In
+`e.g. agent=main:user=owner:project=nervehub-v3` as the namespace form. In
 the installed build that call fails with `Memory access denied`, because the
 guard compares the raw string to the configured owner namespace
-(`agent=zeke:user=jonathan`) rather than comparing canonicalized namespaces.
+(`agent=zeke:user=owner`) rather than comparing canonicalized namespaces.
 
 **Measured:** `forge_memory_store` with
-`namespace: "agent=zeke:user=jonathan:project=nervehub-v3"` →
-`Memory access denied`. The same call with `namespace: "agent=zeke:user=jonathan"`
+`namespace: "agent=zeke:user=owner:project=nervehub-v3"` →
+`Memory access denied`. The same call with `namespace: "agent=zeke:user=owner"`
 succeeded.
 
 The source tree already fixes this (`canonicalizeNamespace` in
@@ -229,7 +229,7 @@ One record was created and then soft-deleted. It is a tombstone, not a live
 record.
 
 - ID: `55f6c1ae-0151-4b5f-a11c-ad4033fb2b27`
-- Namespace: `agent=zeke:user=jonathan:environment=lab`
+- Namespace: `agent=zeke:user=owner:environment=lab`
 - Tags: `forge-selftest`, `forge-selftest-updated`
 - `deletedAt`: `2026-12-08T21:17:47.879Z`
 - Verified: excluded from `list` (without `includeDeleted`) and from `recall`;

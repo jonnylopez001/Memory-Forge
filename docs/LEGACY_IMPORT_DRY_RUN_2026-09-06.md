@@ -35,7 +35,7 @@ The only mapping justified from current ownership evidence is:
 {
   "source": "openclaw-memories",
   "payloadFilter": { "agent": "zatch" },
-  "namespace": "agent=zatch:user=jonathan:environment=lab"
+  "namespace": "agent=zatch:user=owner:environment=lab"
 }
 ```
 
@@ -46,16 +46,16 @@ and `openclaw-memories-dev` read-only for this rollout.
 
 ## Expanded named-agent dry run
 
-Jonny approved a second dry run for the known agents. It used four narrow,
+The owner approved a second dry run for the known agents. It used four narrow,
 ephemeral mappings against `openclaw-memories`; this did **not** change the
 plugin configuration or write data:
 
 | Legacy agent | Proposed namespace |
 | --- | --- |
-| `zatch` | `agent=zatch:user=jonathan:environment=lab` |
-| `main` | `agent=main:user=jonathan:environment=lab` |
-| `zeke` | `agent=zeke:user=jonathan:environment=lab` |
-| `axl` | `agent=axl:user=jonathan:environment=lab` |
+| `zatch` | `agent=zatch:user=owner:environment=lab` |
+| `main` | `agent=main:user=owner:environment=lab` |
+| `zeke` | `agent=zeke:user=owner:environment=lab` |
+| `axl` | `agent=axl:user=owner:environment=lab` |
 
 Result: **6,028 scanned; 3,991 would import; 1,512 skipped for no text; 525
 `self` records skipped for no mapping; 0 writes.** `self` remains ambiguous and

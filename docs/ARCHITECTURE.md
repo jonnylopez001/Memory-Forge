@@ -82,9 +82,9 @@ agent=<agent-id>:user=<user-id>[:project=<project-id>[:environment=<env>]]
 
 Examples:
 
-- `agent=main:user=jonathan`
-- `agent=main:user=jonathan:project=openclaw-memory-forge`
-- `agent=ops:user=jonathan:environment=lab`
+- `agent=main:user=owner`
+- `agent=main:user=owner:project=openclaw-memory-forge`
+- `agent=ops:user=owner:environment=lab`
 
 **Enforcement:** every Qdrant operation on the plugin-owned collection carries a namespace filter BEFORE ranking. Missing namespace on input → fail-closed, no global fallback. Cross-namespace queries are not supported by design.
 

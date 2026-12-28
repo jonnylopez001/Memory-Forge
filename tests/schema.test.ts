@@ -5,7 +5,7 @@ import { MemoryInputSchema, MemoryRecordSchema } from "../src/schema.js";
 describe("MemoryInputSchema", () => {
   it("accepts a minimal valid input", () => {
     const result = MemoryInputSchema.safeParse({
-      namespace: "agent=main:user=jonathan",
+      namespace: "agent=main:user=owner",
       text: "the user prefers dark mode",
       category: "preference",
     });
@@ -20,7 +20,7 @@ describe("MemoryInputSchema", () => {
 
   it("rejects empty text", () => {
     const result = MemoryInputSchema.safeParse({
-      namespace: "agent=main:user=jonathan",
+      namespace: "agent=main:user=owner",
       text: "",
       category: "fact",
     });
@@ -29,7 +29,7 @@ describe("MemoryInputSchema", () => {
 
   it("rejects unknown category", () => {
     const result = MemoryInputSchema.safeParse({
-      namespace: "agent=main:user=jonathan",
+      namespace: "agent=main:user=owner",
       text: "x",
       category: "bogus",
     });
@@ -38,7 +38,7 @@ describe("MemoryInputSchema", () => {
 
   it("rejects importance outside [0, 1]", () => {
     const result = MemoryInputSchema.safeParse({
-      namespace: "agent=main:user=jonathan",
+      namespace: "agent=main:user=owner",
       text: "x",
       category: "fact",
       importance: 1.5,
@@ -48,7 +48,7 @@ describe("MemoryInputSchema", () => {
 
   it("rejects too many tags", () => {
     const result = MemoryInputSchema.safeParse({
-      namespace: "agent=main:user=jonathan",
+      namespace: "agent=main:user=owner",
       text: "x",
       category: "fact",
       tags: new Array(50).fill("tag"),
@@ -58,7 +58,7 @@ describe("MemoryInputSchema", () => {
 
   it("rejects extra fields", () => {
     const result = MemoryInputSchema.safeParse({
-      namespace: "agent=main:user=jonathan",
+      namespace: "agent=main:user=owner",
       text: "x",
       category: "fact",
       evil: true,
@@ -71,7 +71,7 @@ describe("MemoryRecordSchema", () => {
   it("accepts a fully-populated record", () => {
     const result = MemoryRecordSchema.safeParse({
       id: "11111111-2222-4333-8444-555555555555",
-      namespace: "agent=main:user=jonathan",
+      namespace: "agent=main:user=owner",
       text: "x",
       contentHash: "sha256:abc",
       embedding: [0.1, 0.2, 0.3],
@@ -90,7 +90,7 @@ describe("MemoryRecordSchema", () => {
   it("rejects a record with bad UUID", () => {
     const result = MemoryRecordSchema.safeParse({
       id: "not-a-uuid",
-      namespace: "agent=main:user=jonathan",
+      namespace: "agent=main:user=owner",
       text: "x",
       contentHash: "sha256:abc",
       embedding: [0.1],

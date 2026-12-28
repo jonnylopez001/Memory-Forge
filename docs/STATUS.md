@@ -402,7 +402,7 @@ _Last verified: 2026-09-30; local repository, SDK, manifest, and read-only Qdran
   collections and Forge's 4,027-point collection are green, 4096-dim Cosine.
   The initial check found no aliases, including Forge's expected
   `openclaw_memory_forge_active`; see the restoration below.
-- Jonny confirmed Qdrant moved from `.223` to `.238`. The host-managed
+- The owner confirmed Qdrant moved from `.223` to `.238`. The host-managed
   `QDRANT_URL` already points to `.238`; the former `.223:30413` endpoint is
   unreachable. Forge's fallback URL and architecture docs were updated to `.238`.
 - Forge is absent from active OpenClaw config. No live Qdrant writes, Gateway
@@ -416,7 +416,7 @@ _Last verified: 2026-09-30; local repository, SDK, manifest, and read-only Qdran
 
 ## 2026-09-30 alias restoration
 
-- With Jonny's approval, created only
+- With the owner's approval, created only
   `openclaw_memory_forge_active` → `openclaw_memory_forge_v1` on the moved `.238`
   server. Qdrant read-back confirmed the mapping; resolving through the alias
   returned the green 4096-dim collection with 4,027 points.
@@ -454,14 +454,14 @@ _Last verified: 2026-09-30; local repository, SDK, manifest, and read-only Qdran
 - A read-only audit found 32 records that the recall path refuses to inject:
   25 secret-pattern matches and 7 encoded-instruction matches. Details are in
   [RECALL_SAFETY_AUDIT_2026-09-09.md](RECALL_SAFETY_AUDIT_2026-09-09.md).
-- With Jonny's explicit approval, all 32 flagged records were soft-deleted;
+- With the owner's explicit approval, all 32 flagged records were soft-deleted;
   post-quarantine verification found zero flagged live records.
 
 ## Remaining limitations / next work
 
 - Enable a single-session observe-only auto-recall pilot before any injection
   mode.
-- Real gateway installation and hook smoke test (restart requires Jonny's OK).
+- Real gateway installation and hook smoke test (restart requires the owner's OK).
 - Hash lookup plus upsert is not a distributed uniqueness transaction across
   separate plugin processes. Same-process concurrent stores are serialized.
 - Supersede is explicitly non-transactional with recoverable partial failure,

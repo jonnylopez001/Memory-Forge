@@ -4,22 +4,22 @@
   "collection": "openclaw_memory_forge_v1",
   "namespaces": [
     {
-      "namespace": "agent=zatch:user=jonathan:environment=lab",
+      "namespace": "agent=zatch:user=owner:environment=lab",
       "count": 0,
       "points": []
     },
     {
-      "namespace": "agent=main:user=jonathan:environment=lab",
+      "namespace": "agent=main:user=owner:environment=lab",
       "count": 0,
       "points": []
     },
     {
-      "namespace": "agent=zeke:user=jonathan:environment=lab",
+      "namespace": "agent=zeke:user=owner:environment=lab",
       "count": 0,
       "points": []
     },
     {
-      "namespace": "agent=axl:user=jonathan:environment=lab",
+      "namespace": "agent=axl:user=owner:environment=lab",
       "count": 0,
       "points": []
     }

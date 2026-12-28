@@ -28,7 +28,7 @@ import { OllamaEmbeddingProvider } from "../src/embeddings.js";
 /* Setup                                                                      */
 /* -------------------------------------------------------------------------- */
 
-const SMOKE_NAMESPACE = "agent=zatch:user=jonny:project=memory-forge-real-ollama:environment=lab";
+const SMOKE_NAMESPACE = "agent=zatch:user=owner:project=memory-forge-real-ollama:environment=lab";
 
 function makeEmbeddingFromEnv(): OllamaEmbeddingProvider {
   const baseUrl = process.env.OLLAMA_BASE_URL;

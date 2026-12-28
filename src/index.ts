@@ -306,10 +306,10 @@ const plugin = {
     /**
      * The owner's configured namespace, canonicalized against policy.
      *
-     * The raw operator string (`agent=zatch:user=jonathan`) is not what the
+     * The raw operator string (`agent=zatch:user=owner`) is not what the
      * write path stores — every write rebuilds the namespace through
      * `buildNamespace`, which applies `scoping.defaultEnvironment`
-     * (`agent=zatch:user=jonathan:environment=lab`). Comparing a request
+     * (`agent=zatch:user=owner:environment=lab`). Comparing a request
      * namespace against the raw operator string would reject the canonical
      * form, so both sides are canonicalized before comparison.
      */

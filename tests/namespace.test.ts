@@ -36,17 +36,17 @@ function makeConfig(): PluginConfig {
 
 describe("parseNamespace", () => {
   it("parses a minimal namespace", () => {
-    const parts = parseNamespace("agent=main:user=jonathan");
-    expect(parts).toEqual({ agent: "main", user: "jonathan" });
+    const parts = parseNamespace("agent=main:user=owner");
+    expect(parts).toEqual({ agent: "main", user: "owner" });
   });
 
   it("parses a full namespace with project and environment", () => {
     const parts = parseNamespace(
-      "agent=main:user=jonathan:project=nervehub-v3:environment=prod",
+      "agent=main:user=owner:project=nervehub-v3:environment=prod",
     );
     expect(parts).toEqual({
       agent: "main",
-      user: "jonathan",
+      user: "owner",
       project: "nervehub-v3",
       environment: "prod",
     });
@@ -58,24 +58,24 @@ describe("parseNamespace", () => {
   });
 
   it("rejects segments without key=value form", () => {
-    expect(() => parseNamespace("agent=main:user=jonathan:notakey")).toThrow(
+    expect(() => parseNamespace("agent=main:user=owner:notakey")).toThrow(
       NamespaceError,
     );
   });
 
   it("rejects empty values", () => {
-    expect(() => parseNamespace("agent=:user=jonathan")).toThrow(NamespaceError);
+    expect(() => parseNamespace("agent=:user=owner")).toThrow(NamespaceError);
   });
 
   it("rejects unknown keys", () => {
-    expect(() => parseNamespace("agent=main:user=jonathan:foo=bar")).toThrow(
+    expect(() => parseNamespace("agent=main:user=owner:foo=bar")).toThrow(
       NamespaceError,
     );
   });
 
   it("rejects unknown environments", () => {
     expect(() =>
-      parseNamespace("agent=main:user=jonathan:environment==staging"),
+      parseNamespace("agent=main:user=owner:environment==staging"),
     ).toThrow(NamespaceError);
   });
 });
@@ -90,41 +90,41 @@ describe("buildNamespace", () => {
 
   it("produces a canonical string for minimal input", () => {
     const ns = buildNamespace(
-      { agent: "main", user: "jonathan" },
+      { agent: "main", user: "owner" },
       makeConfig(),
     );
-    expect(ns).toBe("agent=main:user=jonathan:environment=lab");
+    expect(ns).toBe("agent=main:user=owner:environment=lab");
   });
 
   it("respects explicit environment when given", () => {
     const ns = buildNamespace(
-      { agent: "main", user: "jonathan", environment: "prod" },
+      { agent: "main", user: "owner", environment: "prod" },
       makeConfig(),
     );
-    expect(ns).toBe("agent=main:user=jonathan:environment=prod");
+    expect(ns).toBe("agent=main:user=owner:environment=prod");
   });
 
   it("includes project when provided", () => {
     const ns = buildNamespace(
-      { agent: "main", user: "jonathan", project: "nervehub-v3" },
+      { agent: "main", user: "owner", project: "nervehub-v3" },
       makeConfig(),
     );
     expect(ns).toBe(
-      "agent=main:user=jonathan:project=nervehub-v3:environment=lab",
+      "agent=main:user=owner:project=nervehub-v3:environment=lab",
     );
   });
 
   it("does not apply default environment when policy disabled", () => {
     const cfg = makeConfig();
     cfg.scoping.requireNamespace = false;
-    const ns = buildNamespace({ agent: "main", user: "jonathan" }, cfg);
-    expect(ns).toBe("agent=main:user=jonathan");
+    const ns = buildNamespace({ agent: "main", user: "owner" }, cfg);
+    expect(ns).toBe("agent=main:user=owner");
   });
 });
 
 describe("isValidNamespace", () => {
   it("accepts valid namespaces", () => {
-    expect(isValidNamespace("agent=main:user=jonathan", makeConfig())).toBe(true);
+    expect(isValidNamespace("agent=main:user=owner", makeConfig())).toBe(true);
   });
 
   it("rejects invalid namespaces", () => {
