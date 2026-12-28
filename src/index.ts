@@ -499,7 +499,7 @@ const plugin = {
                 namespace: {
                   type: "string",
                   description:
-                    "Use the configured owner namespace, e.g. agent=main:user=jonathan. Its canonical form with the configured environment is also accepted.",
+                    "Use the configured owner namespace, e.g. agent=main:user=owner. Its canonical form with the configured environment is also accepted.",
                 },
                 text: { type: "string", description: "The memory text" },
                 category: {

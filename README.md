@@ -1,29 +1,30 @@
 # Memory Forge for OpenClaw
 
 Memory Forge gives OpenClaw agents long-term memory backed by Qdrant and Ollama.
-It can own OpenClaw’s memory slot and stores new memories in a Forge-owned Qdrant
-collection. It can also search selected existing collections with read-only
-access and namespace filtering.
+It owns OpenClaw’s memory slot and stores new memories in a Forge-owned Qdrant
+collection, one namespace per agent. Read adapters can also search existing
+Qdrant collections in place without changing them. Each agent sees only its own
+records, all recalled text is screened for secrets and prompt injection, and
+results are ranked by meaning, keywords and variety.
 
-Forge **2026.12.6** is verified on **OpenClaw 2026.12.7**. The SDK contract,
-Gateway plugin load, provider health, and live memory search passed. Forge **2026.12.7** adds legacy import screening
-and requires HTTPS for remote embedding endpoints. Correction **2026.12.7-1**
-screens imported metadata and sanitizes older records when tools return them.
-Forge **2026.12.9** targets OpenClaw **2026.12.9**.
-Forge **2026.12.11** targets OpenClaw **2026.12.11**.
-Forge **2026.12.13-alpha.3** targets OpenClaw **2026.12.13**. Adds optional
-recency decay and Qdrant vector quantization, fixes a `forge_memory_store`
-mutex memory leak and an unbounded `forge_memory_export` accumulation, and
-drops the unimplemented `openai` embedding-provider option (only `ollama`
-was ever wired up).
+Forge **2026.12.22** is checked against **OpenClaw 2026.12.21** and
+**2026.12.22**. See the [releases page](https://github.com/jonnylopez001/Memory-Forge/releases)
+for the history of each version.
 
 ## Install and configure
 
-You’ll need Node.js 24 or later to build Forge, an OpenClaw Gateway, a Qdrant
-endpoint, and an embedding model installed in Ollama. Use the same model and
-vector dimensions as any existing collection you want Forge to search.
+You’ll need an OpenClaw Gateway, a Qdrant endpoint, and an embedding model
+installed in Ollama. Use the same model and vector dimensions as any existing
+collection you want Forge to search.
 
-Build a local tarball from this checkout and install it on the Gateway host.
+Install the published package from ClawHub on the Gateway host:
+
+```bash
+openclaw plugins install clawhub:@jonnylopez001/memory-forge
+```
+
+To build from this checkout instead, you’ll need Node.js 24 or later. Build a
+local tarball and install it:
 
 ```bash
 npm ci
@@ -86,7 +87,7 @@ are skipped:
   readOnlyAdapters: {
     "openclaw-memories": { agentField: "agent", sourceField: "source", excludeSourcePrefixes: ["dreaming/"] },
   },
-  providerOwnerNamespaces: { main: "agent=main:user=jonathan" },
+  providerOwnerNamespaces: { main: "agent=main:user=owner" },
 }
 ```
 
@@ -111,7 +112,9 @@ For a local tarball install, keep the archive handy for any reinstall.
 
 With OpenClaw Active Memory enabled, allow `forge_memory_recall` in the agent’s
 tool policy to let Active Memory search Forge-owned records in that agent’s owner
-namespace. Forge’s own automatic recall and capture hooks are off by default.
+namespace. If read adapters are configured, it also searches the agent’s records
+in those collections; pass `includeReadOnly: false` to `forge_memory_recall` to
+search Forge-owned records only. Forge’s own automatic recall and capture hooks are off by default.
 Keep Forge’s `automation.autoRecall` off when Active Memory handles recall.
 
 ### Remember across conversations
