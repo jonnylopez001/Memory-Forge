@@ -8,7 +8,10 @@ records, all recalled text is screened for secrets and prompt injection, and
 results are ranked by meaning, keywords and variety.
 
 Forge **2026.12.22** is checked against **OpenClaw 2026.12.21** and
-**2026.12.22**. See the [releases page](https://github.com/jonnylopez001/Memory-Forge/releases)
+**2026.12.22**. On **OpenClaw 2026.12.23**, a disposable Gateway passed
+[owner-authorized Remember](docs/FORGE_RECALL_TEST_2026-12-19.md) and a
+[consolidation dry run](docs/NEXT_STEPS_2026-12-17.md) with simulated providers.
+See the [releases page](https://github.com/jonnylopez001/Memory-Forge/releases)
 for the history of each version.
 
 ## Install and configure

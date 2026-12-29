@@ -1,7 +1,7 @@
 {
   "name": "@jonnylopez001/memory-forge",
   "version": "2026.12.22",
-  "description": "Long-term memory for OpenClaw agents, backed by Qdrant and Ollama. Owns the memory slot, keeps each agent's memories in its own namespace, and can search existing Qdrant collections in place without changing them.",
+  "description": "Long-term memory for OpenClaw agents using Qdrant and Ollama. Stores memories by agent, searches existing collections read-only, and supports owner-authorized recall across private conversations with the same agent.",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

@@ -2,7 +2,7 @@
   "id": "memory-qdrant-forge",
   "name": "Memory Forge (Qdrant)",
   "version": "2026.12.22",
-  "description": "Long-term memory provider for OpenClaw backed by Qdrant and Ollama. Owns the memory slot and stores new memories in a Forge-owned collection, one namespace per agent. Read adapters can search existing Qdrant collections in place without changing them; each agent sees only its own records, and all text is screened for secrets and prompt injection. Results are ranked by meaning, keywords and variety.",
+  "description": "Long-term memory for OpenClaw agents using Qdrant and Ollama. Stores memories by agent, searches existing collections read-only, and supports owner-authorized recall across private conversations with the same agent.",
   "kind": "memory",
   "categories": [
     "memory"
