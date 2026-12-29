@@ -27,9 +27,9 @@ type Context = Parameters<Provider["open"]>[0]["context"];
 type SessionAuthority = Extract<Context["authority"], { kind: "session" }>;
 declare const hostAudience: SessionAuthority["audience"];
 const forgeAudience: ForgeAudience | undefined = hostAudience;
-const runtime: Provider = createProviderRuntime({ search: async () => [], get: async () => null, health: async () => "ready" }, {});
+const runtime: Provider = createProviderRuntime({ search: async () => [], get: async () => null, health: async () => ({ status: "ready" }) }, {});
 `);
-const program = ts.createProgram([file, resolve(root, "browser/index.ts")], {
+const program = ts.createProgram([file, resolve(root, "src/host-sdk-ambient.d.ts"), resolve(root, "browser/index.ts")], {
   target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.NodeNext,
   moduleResolution: ts.ModuleResolutionKind.NodeNext, noEmit: true,
   strict: true, skipLibCheck: true, allowImportingTsExtensions: true,

@@ -138,7 +138,7 @@ interface PluginApi {
     (
       hookName: "before_agent_reply",
       handler: BeforeAgentReply,
-      options: { eligibleTriggers: readonly string[] },
+      options: { eligibleTriggers: readonly ["cron"] },
     ): void;
   };
   registerService?: (service: {
