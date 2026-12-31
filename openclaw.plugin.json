@@ -1,7 +1,7 @@
 {
   "id": "memory-qdrant-forge",
   "name": "Memory Forge (Qdrant)",
-  "version": "2026.12.23",
+  "version": "2026.12.25-alpha.1",
   "description": "Long-term memory for OpenClaw agents using Qdrant and Ollama. Stores memories by agent, searches existing collections read-only, and supports owner-authorized recall across private conversations with the same agent.",
   "kind": "memory",
   "categories": [
