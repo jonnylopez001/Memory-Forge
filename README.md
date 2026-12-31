@@ -111,6 +111,29 @@ install’s `node_modules/openclaw` link resolves to the release running the
 Gateway. See [OpenClaw’s plugin repair docs](https://docs.openclaw.ai/gateway/doctor/state-and-sessions).
 For a local tarball install, keep the archive handy for any reinstall.
 
+## Who can read memory
+
+Forge gives Gateway operators read access to agent memory **on purpose**. This
+differs from the OpenClaw SDK's default rule that operator authority does not
+reach an owner's private memory.
+
+- **Agents** read only their own owner namespace, and only in turns OpenClaw
+  attributes to the owner (an `owner-private` memory audience). Group,
+  channel and other-sender conversations, and sandboxed sessions, are denied.
+- **Operators** with `operator.read` or `operator.admin` can search and read any
+  agent that has a `providerOwnerNamespaces` entry, through Gateway
+  `memory.search` (v2) and `memory.get` and the Memory Forge page in the
+  Control UI. This includes the agent’s records in configured read adapters.
+  It is how you inspect and audit what each agent remembers.
+- **Past conversations** are never available to operators. Session recall
+  requires the owner’s own private direct chat with the agent.
+- **Health** (`memory.status`, `openclaw doctor`) is available to any
+  authenticated caller and reveals no record content.
+
+Grant `operator.read` only to people who may read every configured agent’s
+memory. An agent without a `providerOwnerNamespaces` entry is not readable by
+anyone.
+
 ## Memory during ordinary turns
 
 With OpenClaw Active Memory enabled, allow `forge_memory_recall` in the agent’s

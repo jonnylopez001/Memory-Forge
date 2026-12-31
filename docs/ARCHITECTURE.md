@@ -88,6 +88,16 @@ Examples:
 
 **Enforcement:** every Qdrant operation on the plugin-owned collection carries a namespace filter BEFORE ranking. Missing namespace on input → fail-closed, no global fallback. Cross-namespace queries are not supported by design.
 
+**Operator access (deliberate deviation from the SDK default).** The SDK's memory
+provider rules say operator authority does not give access to an owner's private
+memory. Forge's `providerRuntime` lets a caller with `operator.read` or
+`operator.admin` search and read the configured owner namespace of an agent
+(including adapted read-only collections), so operators can inspect and audit
+agent memory from the Gateway and the Control UI. Operators never get session
+(transcript) recall, which requires an `owner-private` session authority, and
+`health()` reveals no record content. Decided 2026-12-31; see the README section
+"Who can read memory".
+
 ## Memory record schema (v1)
 
 ```ts
