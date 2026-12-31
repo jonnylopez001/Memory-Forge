@@ -33,6 +33,7 @@ function setup(
 ) {
   const tools = new Map<string, any>();
   const hooks = new Map<string, unknown>();
+  const hookOptions = new Map<string, unknown>();
   const descriptors = new Map<string, any>();
   const registerMemoryCapability = vi.fn();
   const registerGatewayMethod = vi.fn<NonNullable<Parameters<typeof plugin.register>[0]["registerGatewayMethod"]>>();
@@ -44,9 +45,12 @@ function setup(
     registerGatewayMethod,
     registerTool: (factory: any, opts) => { expect(factory.contextVersion).toBe(2); tools.set(opts!.name!, factory.create);
       descriptors.set(opts!.name!, factory.create(context()).parameters); },
-    on: (name, handler) => { hooks.set(name, handler); },
+    on: (name: string, handler: unknown, options?: { requiresToolAuthority?: unknown }) => {
+      hookOptions.set(options?.requiresToolAuthority ? `${name}:authorized` : name, options);
+      hooks.set(options?.requiresToolAuthority ? `${name}:authorized` : name, handler);
+    },
   });
-  return { tools, hooks, registerMemoryCapability, descriptors, registerGatewayMethod };
+  return { tools, hooks, hookOptions, registerMemoryCapability, descriptors, registerGatewayMethod };
 }
 
 describe("host tool authorization boundary", () => {
@@ -296,6 +300,15 @@ describe("bound automatic memory", () => {
     inputProvenance: { kind: "external_user" },
   });
 
+  type Hook = (event: { currentUserMessage?: string; prompt?: string }, ctx: Record<string, unknown>) =>
+    Promise<{ prependContext: string } | undefined>;
+  const toolAuthority = (allowed = true) => ({
+    allows: vi.fn(() => allowed),
+    routeForPluginTool: vi.fn((pluginId: string, tool: string) =>
+      allowed && pluginId === "memory-qdrant-forge" && tool === "forge_memory_recall" ? "direct" : undefined),
+    assertActive: vi.fn(),
+  });
+
   it.each([
     ["agent=zatch:user=owner", namespace],
     [namespace, "agent=zatch:user=owner"],
@@ -304,31 +317,92 @@ describe("bound automatic memory", () => {
       hits: [{ reference: { id: "record" }, excerpt: "Existing preference", score: 0.8 }],
     });
     fixtures.store.mockReset().mockResolvedValue({ ok: true });
-    const hook = setup({ ...automation, namespace: boundNamespace }, owner).hooks.get("before_prompt_build") as
-      (event: { currentUserMessage?: string; prompt?: string }, ctx: ReturnType<typeof turn>) =>
-        Promise<{ prependContext: string } | undefined>;
-    expect(await hook({ currentUserMessage: message }, { ...turn(), senderId: "other" })).toBeUndefined();
-    expect(await hook({ currentUserMessage: message }, { ...turn(), sandboxed: true })).toBeUndefined();
-    expect(await hook({ currentUserMessage: message }, {
-      ...turn(), inputProvenance: { kind: "internal_system" },
-    })).toBeUndefined();
-    expect(await hook({ prompt: message }, turn())).toBeUndefined();
-    const foreignHook = setup({
+    const { hooks } = setup({ ...automation, namespace: boundNamespace }, owner);
+    const recall = hooks.get("before_prompt_build:authorized") as Hook;
+    const capture = hooks.get("before_prompt_build") as Hook;
+    const authorized = () => ({ ...turn(), toolAuthority: toolAuthority() });
+    for (const hook of [recall, capture]) {
+      expect(await hook({ currentUserMessage: message }, { ...authorized(), senderId: "other" })).toBeUndefined();
+      expect(await hook({ currentUserMessage: message }, { ...authorized(), sandboxed: true })).toBeUndefined();
+      expect(await hook({ currentUserMessage: message }, {
+        ...authorized(), inputProvenance: { kind: "internal_system" },
+      })).toBeUndefined();
+      expect(await hook({ prompt: message }, authorized())).toBeUndefined();
+    }
+    const foreign = setup({
       ...automation,
       namespace: "agent=zatch:user=other:environment=lab",
-    }, owner).hooks.get("before_prompt_build") as typeof hook;
-    expect(await foreignHook({ currentUserMessage: message }, turn())).toBeUndefined();
+    }, owner).hooks;
+    expect(await (foreign.get("before_prompt_build:authorized") as Hook)({ currentUserMessage: message }, authorized())).toBeUndefined();
+    expect(await (foreign.get("before_prompt_build") as Hook)({ currentUserMessage: message }, authorized())).toBeUndefined();
     expect(fixtures.search).not.toHaveBeenCalled();
     expect(fixtures.store).not.toHaveBeenCalled();
 
-    const result = await hook({ currentUserMessage: message }, turn());
+    const result = await recall({ currentUserMessage: message }, authorized());
     expect(result?.prependContext).toContain("Existing preference");
     expect(fixtures.search).toHaveBeenCalledWith({ query: message });
+    expect(await capture({ currentUserMessage: message }, turn())).toBeUndefined();
     expect(fixtures.store).toHaveBeenCalledWith(expect.objectContaining({
       namespace, text: message, source: "auto-capture", sourceSessionId: binding.sessionKey,
     }), expect.any(Object));
-    await hook({ currentUserMessage: message }, turn());
+    await capture({ currentUserMessage: message }, turn());
     expect(fixtures.store).toHaveBeenCalledTimes(1);
+  });
+
+  it("registers recall as authorized prompt enrichment and capture as an ordinary hook", () => {
+    const { hooks, hookOptions } = setup(automation);
+    expect(hookOptions.get("before_prompt_build:authorized")).toEqual({ requiresToolAuthority: "after-prefilter" });
+    expect(hooks.has("before_prompt_build")).toBe(true);
+    const recallOnly = setup({ ...automation, autoCapture: false }).hooks;
+    expect([...recallOnly.keys()]).toEqual(["before_prompt_build:authorized"]);
+    const captureOnly = setup({ ...automation, autoRecall: false }).hooks;
+    expect([...captureOnly.keys()]).toEqual(["before_prompt_build"]);
+  });
+
+  it("recalls only when the turn may call forge_memory_recall", async () => {
+    fixtures.search.mockReset().mockResolvedValue({
+      hits: [{ reference: { id: "record" }, excerpt: "Existing preference", score: 0.8 }],
+    });
+    const recall = setup(automation).hooks.get("before_prompt_build:authorized") as Hook;
+    const { routeForPluginTool: _omit, ...noRoute } = toolAuthority();
+    for (const authority of [undefined, noRoute, toolAuthority(false)]) {
+      expect(await recall({ currentUserMessage: message }, { ...turn(), toolAuthority: authority })).toBeUndefined();
+    }
+    expect(fixtures.search).not.toHaveBeenCalled();
+  });
+
+  it("drops recalled context when the authority or invocation ends during the search", async () => {
+    fixtures.search.mockReset().mockResolvedValue({
+      hits: [{ reference: { id: "record" }, excerpt: "Existing preference", score: 0.8 }],
+    });
+    fixtures.close.mockReset().mockResolvedValue(undefined);
+    const recall = setup(automation).hooks.get("before_prompt_build:authorized") as Hook;
+    const ended = () => { throw new Error("inactive"); };
+
+    const stale = toolAuthority();
+    fixtures.search.mockImplementationOnce(async () => {
+      stale.assertActive.mockImplementation(ended);
+      return { hits: [{ reference: { id: "record" }, excerpt: "Existing preference", score: 0.8 }] };
+    });
+    expect(await recall({ currentUserMessage: message }, { ...turn(), toolAuthority: stale })).toBeUndefined();
+
+    expect(await recall({ currentUserMessage: message }, {
+      ...turn(), toolAuthority: toolAuthority(), hookInvocation: { assertActive: ended },
+    })).toBeUndefined();
+
+    const live = await recall({ currentUserMessage: message }, {
+      ...turn(), toolAuthority: toolAuthority(), hookInvocation: { assertActive: vi.fn() },
+    });
+    expect(live?.prependContext).toContain("Existing preference");
+  });
+
+  it("skips capture once the hook invocation is no longer awaited", async () => {
+    fixtures.store.mockReset().mockResolvedValue({ ok: true });
+    const capture = setup({ ...automation, autoRecall: false }).hooks.get("before_prompt_build") as Hook;
+    await capture({ currentUserMessage: message }, {
+      ...turn(), hookInvocation: { assertActive: () => { throw new Error("inactive"); } },
+    });
+    expect(fixtures.store).not.toHaveBeenCalled();
   });
 });
 

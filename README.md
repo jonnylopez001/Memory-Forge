@@ -142,6 +142,8 @@ namespace. If read adapters are configured, it also searches the agent’s recor
 in those collections; pass `includeReadOnly: false` to `forge_memory_recall` to
 search Forge-owned records only. Forge’s own automatic recall and capture hooks are off by default.
 Keep Forge’s `automation.autoRecall` off when Active Memory handles recall.
+If you turn it on, it needs OpenClaw 2026.12.13 or later, and it recalls only on
+turns whose tool policy allows `forge_memory_recall`.
 
 ### Remember across conversations
 

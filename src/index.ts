@@ -107,6 +107,14 @@ type PromptContext = AutomationContext & {
   memoryAudience?: ForgeAudience;
   assertMemoryAudienceCurrent?: () => void;
   inputProvenance?: { kind: string };
+  /** Present in the authorized prompt-enrichment phase (`requiresToolAuthority`). */
+  toolAuthority?: {
+    allows(toolName: string): boolean;
+    routeForPluginTool?(pluginId: string, toolName: string): unknown;
+    assertActive(): void;
+  };
+  /** Throws once the runner stops awaiting this handler. Older hosts omit it. */
+  hookInvocation?: { assertActive(): void };
 };
 
 type BeforePromptBuild = (
@@ -135,6 +143,11 @@ interface PluginApi {
   ) => void;
   on?: {
     (hookName: "before_prompt_build", handler: BeforePromptBuild): void;
+    (
+      hookName: "before_prompt_build",
+      handler: BeforePromptBuild,
+      options: { requiresToolAuthority: true | "after-prefilter" },
+    ): void;
     (
       hookName: "before_agent_reply",
       handler: BeforeAgentReply,
@@ -1002,7 +1015,15 @@ function registerAutomation(
     maxPerHour: automation.maxCapturesPerHour,
   });
 
-  api.on?.("before_prompt_build", async (event, context) => {
+  /**
+   * Shared gate for both automation hooks: the turn must be an external owner
+   * message on the configured binding, with a current owner-private audience
+   * for this agent. Returns the query and an authority guard, or undefined.
+   */
+  const admitTurn = (
+    event: { currentUserMessage?: string },
+    context: PromptContext,
+  ): { agentId: string; query: string; route: ReturnType<typeof resolveAutomationContext>; guard: () => void } | undefined => {
     const { agentId, memoryAudience } = context;
     const query = event.currentUserMessage?.trim();
     const route = resolveAutomationContext({
@@ -1010,44 +1031,64 @@ function registerAutomation(
       channelId: context.channel ?? context.requester?.channel ?? context.channelId,
     });
     if (!agentId || !query || context.inputProvenance?.kind !== "external_user" ||
-        !matchesAutomationBinding(binding, agentId, route)) return;
-
-    let guard: () => void;
+        !matchesAutomationBinding(binding, agentId, route)) return undefined;
     try {
       const ownerNamespace = ownerNamespaceFor(agentId);
-      guard = authorizeOwnerNamespace(
+      const guard = authorizeOwnerNamespace(
         agentId, memoryAudience, namespace, { [agentId]: ownerNamespace ? [ownerNamespace] : [] },
         context.assertMemoryAudienceCurrent, context.sandboxed,
       );
+      return { agentId, query, route, guard };
     } catch {
-      return;
+      return undefined;
     }
+  };
 
-    let prependContext = "";
-    if (automation.autoRecall) {
+  if (automation.autoRecall) {
+    // Authorized prompt enrichment: runs after the turn's tool policy settles,
+    // and recalls only when this turn may call forge_memory_recall itself.
+    // A host that cannot prove tool authority omits toolAuthority; fail closed.
+    api.on?.("before_prompt_build", async (event, context) => {
+      const authority = context.toolAuthority;
+      if (!authority || typeof authority.routeForPluginTool !== "function" ||
+          !authority.routeForPluginTool(PLUGIN_ID, "forge_memory_recall")) return undefined;
+      const turn = admitTurn(event, context);
+      if (!turn) return undefined;
+      const { agentId, query, guard } = turn;
       try {
         const { provider } = await providerRuntime.open({
           agentId,
           context: {
-            authority: { kind: "session", audience: memoryAudience, sandboxed: false },
-            assertCurrent: guard,
+            authority: { kind: "session", audience: context.memoryAudience, sandboxed: false },
+            assertCurrent: () => { authority.assertActive(); guard(); },
           },
         });
         const result = await provider.search({ query: query.slice(0, 2000) })
           .finally(() => provider.close());
-        prependContext = formatRecallContext(result.hits.map((hit) => ({
+        const prependContext = formatRecallContext(result.hits.map((hit) => ({
           source: "forge",
           collection: runtime.qdrant.targetCollection,
           score: hit.score,
           record: { id: hit.reference.id, text: hit.excerpt },
         })));
+        authority.assertActive();
+        context.hookInvocation?.assertActive();
+        guard();
+        return prependContext ? { prependContext } : undefined;
       } catch (err) {
         recordRuntimeError(runtime, err);
+        return undefined;
       }
-    }
+    }, { requiresToolAuthority: "after-prefilter" });
+  }
 
-    if (automation.autoCapture && captureGate(query).ok) {
+  if (automation.autoCapture) {
+    api.on?.("before_prompt_build", async (event, context) => {
+      const turn = admitTurn(event, context);
+      if (!turn || !captureGate(turn.query).ok) return undefined;
+      const { query, route, guard } = turn;
       try {
+        context.hookInvocation?.assertActive();
         guard();
         const result = await executeStore({
           namespace,
@@ -1066,15 +1107,9 @@ function registerAutomation(
       } catch (err) {
         recordRuntimeError(runtime, err);
       }
-    }
-
-    try {
-      guard();
-      return prependContext ? { prependContext } : undefined;
-    } catch {
-      return;
-    }
-  });
+      return undefined;
+    });
+  }
 }
 
 /* -------------------------------------------------------------------------- */

@@ -276,13 +276,23 @@ requires pinning `automation.namespace` and an exact `automation.binding`
 (session key, sender ID, channel ID, account ID) — the plugin refuses to wire an
 automation that would guess where memories live or get written.
 
-- **Auto-recall** — `before_prompt_build`: embeds the host-provided current
-  user message as the recall query and returns matching memories as
-  `prependContext`. Failures never break the turn (logged, hook returns
-  void).
-- **Auto-capture** — `before_prompt_build`: stores qualifying current user
-  messages as `episode` records with `source=auto-capture`, low
-  importance/confidence.
+- **Auto-recall** — `before_prompt_build` registered as authorized prompt
+  enrichment (`requiresToolAuthority: "after-prefilter"`), so it runs after the
+  turn's tool policy settles. It recalls only when
+  `ctx.toolAuthority.routeForPluginTool("memory-qdrant-forge", "forge_memory_recall")`
+  returns a route, i.e. the turn could call the recall tool itself. It embeds
+  the host-provided current user message as the recall query and returns
+  matching memories as `prependContext`. After the search it calls
+  `toolAuthority.assertActive()`, `hookInvocation.assertActive()` and the
+  audience guard, and drops the context if any of them throws. If the host
+  supplies no `toolAuthority`, or one without `routeForPluginTool` (hosts older
+  than 2026.12.13, or a runtime without the authorized phase), auto-recall does
+  nothing.
+  Failures never break the turn (logged, hook returns void).
+- **Auto-capture** — a separate, ordinary `before_prompt_build` hook: stores
+  qualifying current user messages as `episode` records with
+  `source=auto-capture`, low importance/confidence. It checks
+  `hookInvocation.assertActive()` before writing.
 
 Both require a host-confirmed external user turn, an unsandboxed owner-private audience,
 and the agent’s configured owner namespace. Both pass through gates in addition to the store/recall pipelines’ own
